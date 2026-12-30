@@ -1,0 +1,15 @@
+/build/
+/Dist/
+/external/
+/Results/
+/Launcher/out/
+/Profiles/
+/Hamm.json
+/*.log
+__pycache__/
+*.pyc
+
+/Native/Menu/System/
+/Benchmark/Route/System/
+/Benchmark/Map/*.ut2
+/Benchmark/Map/*.utx

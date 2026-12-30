@@ -1,0 +1,37 @@
+name: Publish verified Windows package
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Verify the staged archive against the tagged checksum and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          read_file() {
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$1?ref=$2"
+          }
+          test "v$(read_file VERSION "$GITHUB_SHA")" = "$TAG"
+          asset="Vulkan-for-UT2K4-$TAG-Win64.zip"
+          read_file "releases/$TAG.md" "$GITHUB_SHA" > notes.md
+          read_file "releases/$TAG.sha256" "$GITHUB_SHA" > SHA256SUMS.txt
+          read_file "$asset" "release-assets%2F$TAG" > "$asset"
+          sha256sum "$asset" | cmp - SHA256SUMS.txt
+          unzip -tq "$asset"
+          gh release create "$TAG" "$asset" SHA256SUMS.txt --verify-tag \
+            --title "Vulkan for UT2K4 ${TAG#v}" --notes-file notes.md --latest

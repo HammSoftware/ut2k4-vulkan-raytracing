@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DM-VulkanLab · Bildvergleich</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;width:min(1350px,94%);font:16px/1.5 system-ui,sans-serif;background:#0d131b;color:#eff4fa;color-scheme:dark;padding-bottom:4rem}
+header{margin:2rem 0 1.4rem;display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(2rem,4vw,3rem);margin:0;letter-spacing:-.05em;line-height:1.15}
+small,b{font-size:.84rem;letter-spacing:.07em;color:#57e7c7}p{margin:.5rem 0;color:#b9c5d2}
+select,button{background:#192430;border:1px solid #3c5167;border-radius:7px;color:inherit;padding:.62rem .7rem;font:inherit;cursor:pointer}
+button:hover,a:hover{color:white;background:#2c3c4d}
+[aria-pressed=true]{border-color:#57e7c7;color:#57e7c7;background:#123734}
+nav{display:flex;flex-wrap:wrap;gap:.45rem;margin:.9rem 0}nav button{flex:auto}
+.labels{display:flex;align-items:center;gap:1rem;margin-bottom:.75rem}
+label{flex:1;min-width:0}select{width:100%;margin-top:4px}label:last-child{text-align:right}
+#picture{position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#05080c;--pos:50%}
+img{position:absolute;width:100%;height:100%;inset:0}#a{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+#cursor{position:absolute;top:0;bottom:0;left:var(--pos);width:2px;background:#67ffdf;box-shadow:0 0 12px #000;pointer-events:none}
+#cursor:after{content:"◀ ▶";white-space:nowrap;position:absolute;top:50%;padding:.55rem .65rem;background:#61f3d2;color:#051526;border-radius:100px;transform:translate(-50%,-50%);font-weight:bold;font-size:13px}
+input{position:absolute;left:0;top:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0;appearance:none;touch-action:pan-y}
+input::-webkit-slider-thumb{appearance:none;width:1px;height:1px}
+#picture:focus-within{outline:2px solid #57e7c7;outline-offset:3px}
+a{color:#74efd5;text-underline-offset:.2rem}th,td{text-align:right;white-space:nowrap;padding:.8rem;border-bottom:1px solid #293845;font-variant-numeric:tabular-nums}
+th{font-size:.88rem;color:#beccdb}th:first-child,td:first-child{text-align:left;padding-left:0}section{overflow:auto}table{width:100%;border-collapse:collapse}
+h2{margin:2rem 0 .4rem}footer{max-width:90ch;margin:1.5rem 0}#note{font-size:.94rem}
+@media(max-width:680px){body{font-size:14px}.labels{flex-wrap:wrap;gap:.5rem}.labels label{min-width:100%}#switch{display:none}label:last-child{text-align:left}nav button{min-width:30%}}
+</style>
+<header><div><small>UNREAL TOURNAMENT 2004 &nbsp; / &nbsp; GRAFIKVERGLEICH</small><h1>DM-VulkanLab</h1></div>
+<p>Sechs Standorte · Bildvergleich und Messwerte</p></header>
+<nav aria-label="Kamerastandort"></nav>
+<div class="labels"><label><b id="infoA">A</b><select aria-label="Linkes Profil" id="left"></select></label>
+<button id="switch" aria-label="Seiten tauschen" title="Seiten tauschen">⇄</button>
+<label><b id="infoB">B</b><select aria-label="Rechtes Profil" id="right"></select></label></div>
+<div id="picture"><img id="b" alt="Rechts"><img id="a" alt="Links"><div id="cursor"></div>
+<input type="range" min="0" max="100" step="0.1" value="50" aria-label="Bildgrenze verschieben"></div>
+<p id="note">Zieh die Bildgrenze oder verwende die Pfeiltasten. Die Standbilder zeigen die gerenderten Originale. Am Rotor und im Wasser kann der Aufnahmezeitpunkt leicht variieren.</p>
+<h2>Alle sechs Kamerafahrten</h2>
+<p>Die Tabelle zeigt den jüngsten passenden Lauf je Profil. Ein Klick öffnet den vollständigen Bericht mit Framezeiten.</p>
+<section><table><thead><tr><th>Profil</th><th>Engine-FPS</th><th>1 % Low</th><th>P99</th><th>Zwischenbilder</th><th>Vulkan-Ausgaben</th></tr></thead><tbody></tbody></table></section>
+<footer><p>Die FPS beziehen sich auf die Kamerafahrten. Die Vulkan-Zähler umfassen den gesamten Lauf einschließlich Vorlauf und Menü. Der Monitor kann weniger Bilder zeigen. Zwischenbilder erhöhen die Zahl der Übergaben und können zusätzliche Eingabeverzögerung verursachen.</p>
+<p>Bei rund 1.000 Engine-FPS kann die Messgrenze Unterschiede verdecken. Wiederholte Messungen helfen, die Streuung einzuschätzen.</p></footer>
+<script>
+const runs=/*DATA*/[], one=sel=>document.querySelector(sel), left=one('#left'),right=one('#right');
+const fmt=(n,d=0)=>n==null?'—':n.toLocaleString('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d});
+let index=0;
+runs.forEach((run,n)=>{
+ for (const select of [left,right]) select.add(new Option(run.label,n));
+ const row=one('tbody').insertRow(), link=document.createElement('a');
+ link.textContent=run.label;link.href=run.url;row.insertCell().append(link);
+ for(const value of [fmt(run.fps,1),fmt(run.low,1),fmt(run.p99,2)+' ms',fmt(run.extra),fmt(run.total)])row.insertCell().textContent=value;
+});
+right.value=runs.length-1;
+function refresh(){
+ for (const [select,label] of [[left,'A'],[right,'B']]){
+  const shot=runs[+select.value].shots[index],img=one('#'+label.toLowerCase());
+  img.src=shot[3];img.alt=shot[1]+' · '+runs[+select.value].label;
+  one('#info'+label).textContent=label+' · '+fmt(shot[4],1)+' Engine-FPS';
+ }
+ document.querySelectorAll('nav button').forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)));
+}
+runs[0].shots.forEach((shot,i)=>{
+ const b=document.createElement('button');b.textContent='0'+(i+1)+'   '+shot[1];b.onclick=()=>{index=i;refresh()};one('nav').append(b);
+});
+one('#switch').onclick=()=>{[left.value,right.value]=[right.value,left.value];refresh()};
+one('input').oninput=e=>one('#picture').style.setProperty('--pos',e.target.value+'%');
+left.onchange=right.onchange=refresh;refresh();
+</script>
+</html>

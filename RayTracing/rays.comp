@@ -1,0 +1,451 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+// Raster depth locates the receiver only. Rays intersect the world-space BLAS.
+layout(local_size_x=16, local_size_y=8) in;
+layout(constant_id=0) const uint options=0u;
+layout(binding=0) uniform sampler2D scene;
+layout(binding=1) uniform sampler2D depth;
+layout(rgba8,binding=2) writeonly uniform image2D result;
+layout(rgba32ui,binding=7) uniform uimage2DArray indirect;
+layout(push_constant) uniform Camera { mat4 worldToClip; mat4 screenRays; };
+#define RAY_SET 0
+#include "reflections.glsl"
+#ifdef MIRROR_MOTION
+layout(rg16f,binding=6) writeonly uniform image2D velocity;
+#endif
+ivec2 dims;
+ivec2 crop(ivec2 p) { return clamp(p,ivec2(0),dims-1); }
+float invZ(ivec2 p){return max(0.000002,1.-texelFetch(depth,crop(p),0).r);}
+vec3 position(ivec2 p) {
+    vec2 xy=(2.*(vec2(p)+.5)-vec2(dims))/float(dims.x);
+    return vec3(xy,1.)/invZ(p);
+}
+vec3 tangent(ivec2 p,ivec2 off,vec3 c){
+    vec3 a=position(p+off)-c;
+    vec3 b=c-position(p-off);
+    return abs(a.z)<abs(b.z)?a:b;
+}
+// Depth at the centre of an electric arc cannot tell us whether a wall
+// separates it from *this* pixel. Test the actual receiver-to-light segment.
+// Start on the eye side so even single-sided sheet metal blocks the light.
+bool arcVisible(vec2 ndc,float z,vec4 arc){
+    vec3 eyeRay=mat3(screenRays)*vec3(ndc,1.);
+    vec3 start=eyeRay*max(.01,z-.24);
+    vec3 delta=(mat3(screenRays)*vec3(arc.xy,1.))*arc.z-start;
+    float reach=length(delta);
+    // Match the emitter envelope in lighting() for the Translocator.
+    // Full-size beam emitters still test the entire light segment.
+    float endBias=arc.w==421.?30.:.05;
+    if(reach<endBias+.05)return true;
+    rayQueryEXT block;
+    rayQueryInitializeEXT(block,topLevelAS,gl_RayFlagsOpaqueEXT|gl_RayFlagsTerminateOnFirstHitEXT,
+                          3u,screenRays[3].xyz+start,.005,delta/reach,reach-endBias);
+    while(rayQueryProceedEXT(block)){}
+    return rayQueryGetIntersectionTypeEXT(block,true)==gl_RayQueryCommittedIntersectionNoneEXT;
+}
+#define ARC_VISIBILITY_QUERY
+bool hasHeat(){return (rayFlags&8u)!=0u;}
+#include "../Lighting/glow.glsl"
+// Small deterministic cosine-weighted hemisphere, shared by AO and one bounce.
+vec3 receiver(ivec2 p,float z,out float clipW) {
+    vec2 ndc=2.*(vec2(p)+.5)/vec2(dims)-1.;
+    vec4 ray=screenRays*vec4(ndc,1.,0.);
+    float inverseW=((z-1.)-ray.w)/screenRays[3].w;
+    clipW=1./max(1.e-7,inverseW);
+    return screenRays[3].xyz+ray.xyz*clipW;
+}
+vec3 receiver(ivec2 p) {
+    p=crop(p);
+    float clipW;
+    return receiver(p,texelFetch(depth,p,0).x,clipW);
+}
+vec3 derivative(ivec2 p,float z,ivec2 step,vec3 c) {
+    ivec2 pa=crop(p+step),pb=crop(p-step);
+    float za=texelFetch(depth,pa,0).x,zb=texelFetch(depth,pb,0).x;
+    float wa,wb;
+    vec3 a=receiver(pa,za,wa)-c,b=c-receiver(pb,zb,wb);
+    // At a shallow step the shorter chord can cross onto another surface.
+    // Projected Z is affine on a plane. Only probe a second pair at a kink
+    // larger than two D32 steps, away from silhouettes and screen borders.
+    const float tolerance=1.1920929e-7;
+    float sa=za-z,sb=z-zb,limit=(1.-z)/32.;
+    if(abs(sa-sb)>tolerance && max(abs(sa),abs(sb))<limit &&
+       all(greaterThanEqual(p,2*step)) && all(lessThan(p+2*step,dims))){
+        float za2=texelFetch(depth,p+2*step,0).x,zb2=texelFetch(depth,p-2*step,0).x;
+        float ea=abs((za2-za)-sa),eb=abs((zb-zb2)-sb);
+        // Keep the original estimate unless a nearby pair predicts the
+        // centre within quantization error and clearly beats the other.
+        if(max(abs(za2-z),abs(zb2-z))<2.*limit &&
+           min(ea,eb)<=tolerance && abs(ea-eb)>tolerance)
+            return ea<eb?a:b;
+    }
+    return dot(a,a)<dot(b,b)?a:b;
+}
+bool mirror(ivec2 p,float z,inout vec3 base){
+    if(panelCount==0u)return false;
+    vec2 ndc=2.*(vec2(p)+.5)/vec2(dims)-1.;
+    if(!(screenRays[3].w<0.))return false;
+    vec3 eye=screenRays[3].xyz;
+    mat4 rows=transpose(worldToClip);
+    vec3 incident=normalize(mat3(screenRays)*vec3(ndc,1.));
+    for(uint k=0u;k<panelCount;++k){
+        Panel panel=panels[k];
+        vec3 n=panel.plane.xyz;
+        float facing=-dot(incident,n);
+        float distanceToPlane=dot(panel.plane,vec4(eye,1.));
+        if(!(facing>1.e-5&&distanceToPlane>0.))continue;
+        vec3 point=eye+incident*(distanceToPlane/facing);
+        point-=n*dot(panel.plane,vec4(point,1.));
+        if(any(lessThan(point,panel.lo.xyz-.01))||any(greaterThan(point,panel.hi.xyz+.01)))continue;
+        // Occluders, foreground props and the panel frame keep their own depth.
+        float depthW=dot(rows[3],vec4(point,1.));
+        float delta=dot(rows[2]-rows[3],vec4(point,1.));
+        // Keep a small world-space tolerance for raster interpolation when
+        // close and a depth-buffer precision floor at long range.
+        float tolerance=max(6.e-7*depthW,.025*abs(delta)/max(depthW,.01));
+        uint finish=uint(panel.lo.w);
+        float gap=(z-1.)*depthW-delta;
+        // A translucent material can leave the depth of the surface behind
+        // it in the Z buffer. Never cover an object in front of the pane.
+        if(!(depthW>0.)||gap < -tolerance||(finish==0u&&gap>tolerance))continue;
+        vec3 origin=point+n*.05;
+        vec3 dir=reflect(incident,finish==1u?ripple(n,point):n);
+        float distanceHit;bool hitOpaque;
+        vec3 reflected=traceSpecular(origin,dir,distanceHit,hitOpaque,false);
+        if(finish==1u){
+            // A shallow pool has a dark teal bed and a stronger reflection
+            // towards grazing incidence. The legacy cubemap is not used.
+            float fresnel=pow(1.-clamp(facing,0.,1.),4.);
+            base=mix(vec3(.055,.108,.14),reflected*vec3(.77,.94,1.),.6+.36*fresnel);
+        }else if(finish==2u){
+            float fresnel=pow(1.-clamp(facing,0.,1.),3.);
+            base=mix(base*vec3(.61,.72,.78),reflected,.43+.47*fresnel);
+        }else if(hitOpaque||effectFirst>0u){
+            base=reflected*vec3(.945,.965,.985);
+        }
+        if(hitOpaque&&finish!=2u){
+#ifdef MIRROR_MOTION
+            // Moving the observer shifts a distant reflection less than
+            // the front of the glass. Reproject the virtual hit for DLSS.
+            vec3 hit=origin+dir*distanceHit;
+            vec4 virtualHit=vec4(hit-2.*n*dot(panel.plane,vec4(hit,1.)),1.);
+            vec4 a=currentVP*virtualHit,b=priorVP*virtualHit;
+            vec2 shift=vec2(0.);
+            if(a.w>.0001&&b.w>.0001&&all(lessThanEqual(abs(b.xy),vec2(b.w))))
+                shift=(b.xy/b.w-a.xy/a.w)*.5*vec2(dims);
+            imageStore(velocity,p,vec4(shift,0.,0.));
+#endif
+        }
+        return true;
+    }
+    return false;
+}
+// One row of 256 receivers in the trace pass. Eight columns of 32 in
+// the resolve pass. Four neighbouring 64-pixel spans share one pair
+// of borders, so overlapping pixels no longer trace the same ray twice.
+const int border=24;
+const int rowWidth=256;
+const int tileSamples=8*(32+2*border);
+shared uvec2 irradiance[tileSamples];
+shared uvec2 receiverInfo[tileSamples];
+vec4 readReceiver(int i){
+    return vec4(unpackSnorm4x8(receiverInfo[i].x).xyz,uintBitsToFloat(receiverInfo[i].y));
+}
+uvec2 encodeLight(vec4 v){return uvec2(packHalf2x16(v.xy),packHalf2x16(v.zw));}
+vec4 decodeLight(int i){return vec4(unpackHalf2x16(irradiance[i].x),unpackHalf2x16(irradiance[i].y));}
+vec4 traceWorld(ivec2 p,float z,bool rtAO,bool rtGI,out vec3 normal) {
+    normal=vec3(0);
+    float clipW;
+    vec3 c=receiver(p,z,clipW);
+    // Two D32 steps near depth 1 span 2^-23 * W^2 / abs(delta)
+    // world units. On a distant ridge this can exceed the old fixed
+    // bias and even the size of the detail being traced. Fade contacts
+    // as their radius drops from eight to two resolvable samples. Use
+    // the longer GI reach independently of the AO radius.
+    float radius=72., reach=rtGI?360.:radius;
+    float depthBias=1.1920929e-7*clipW*clipW/abs(screenRays[3].w);
+    float pixelWidth=2.*clipW*length(screenRays[0].xyz)/float(dims.x);
+    float resolution=max(pixelWidth,depthBias);
+    float aoWeight=rtAO?1.-smoothstep(.125*radius,.5*radius,resolution):0.;
+    float giWeight=rtGI?1.-smoothstep(.125*reach,.5*reach,resolution):0.;
+    if(max(aoWeight,giWeight)<=0.)return vec4(0.);
+    vec3 dx=derivative(p,z,ivec2(1,0),c),dy=derivative(p,z,ivec2(0,1),c);
+    vec3 N=cross(dy,dx);
+    if(!(dot(N,N)>1.e-16))return vec4(0.);
+    N=normalize(N);
+    if(dot(N,screenRays[3].xyz-c)<0.)N=-N;
+    vec3 T=abs(N.x)<.96 ? vec3(1,0,0) : vec3(0,1,0);
+    normal=N;
+    T=normalize(T-N*dot(N,T));
+    vec3 B=cross(N,T);
+    float epsilon=clamp(.65*min(length(dx),length(dy)),.16,3.);
+    vec3 origin=c+N*max(epsilon,min(depthBias,.5*radius));
+    // Keep the 64-point lattice stable at native resolution. Its slope
+    // is 25 modulo 64 (11*25 = 19 mod 64). With DLSS, interleave
+    // sixteen phases of a 1024-point lattice of slope 793 (25 mod 64).
+    // Each pixel steps by (61, 245) since 793*61 = 245 mod 1024.
+    uvec2 tile=uvec2(p)>>3u;
+    uint seed=tile.x+65537u*tile.y;
+    seed=seed*747796405u+2891336453u;
+    seed=((seed>>((seed>>28u)+4u))^seed)*277803737u;
+    vec2 shift=unpackUnorm2x16((seed>>22u)^seed);
+    if((rayFlags&4u)!=0u)shift+=float(lightOrigin.w&15)*vec2(61.,245.)/1024.;
+    int slot=(p.x&7)+8*(p.y&7);
+    vec2 sampleUV=fract(shift+float(slot)*vec2(11.,19.)/64.);
+    float phi=6.28318530718*sampleUV.x;
+    float u=sampleUV.y;
+    vec3 dir=N*sqrt(1.-u)+(T*cos(phi)+B*sin(phi))*sqrt(u);
+    float ao=0.;
+    vec3 bounce=vec3(0);
+    {
+        rayQueryEXT query;
+        rayQueryInitializeEXT(query,topLevelAS,gl_RayFlagsOpaqueEXT,3u,
+                              origin,.35*epsilon,dir,reach);
+        while(rayQueryProceedEXT(query)) { }
+        if(rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)
+            return vec4(0.);
+        float hitT=rayQueryGetIntersectionTEXT(query,true);
+        vec3 hit=origin+dir*hitT;
+        // A hit closer than the receiver uncertainty can be the
+        // quantized receiver itself, including on long bounce rays.
+        float tolerance=max(epsilon,depthBias);
+        float visible=smoothstep(.55*tolerance,2.2*tolerance,hitT);
+        if(visible==0.)return vec4(0.);
+        if(rtAO) ao+=aoWeight*visible*(1.-smoothstep(.10,1.,hitT/radius));
+        if(rtGI) {
+            uint idx=3u*(rayQueryGetIntersectionInstanceCustomIndexEXT(query,true)+
+                         uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,true)));
+            Vertex a=vertices[idx],b=vertices[idx+1u],v=vertices[idx+2u];
+            vec3 H=cross(b.pos-a.pos,v.pos-a.pos);
+            float front=abs(dot(H,dir))*inversesqrt(max(1.e-16,dot(H,H)));
+            vec2 uv=rayQueryGetIntersectionBarycentricsEXT(query,true);
+            vec3 flux=unpackUnorm4x8(a.rgba).rgb*(1.-uv.x-uv.y)
+                     +unpackUnorm4x8(b.rgba).rgb*uv.x+unpackUnorm4x8(v.rgba).rgb*uv.y;
+            // Visible hits can use the full lightmapped colour. For other
+            // hits retain the triangle's own colour, even behind the eye.
+            vec4 h=worldToClip*vec4(hit,1.);
+            if(h.w>0. && all(lessThan(abs(h.xy),vec2(h.w)))){
+                ivec2 q=crop(ivec2((.5+.5*h.xy/h.w)*vec2(dims)));
+                if(distance(receiver(q),hit)<max(1.5,epsilon*3.))
+                    flux=texelFetch(scene,q,0).rgb;
+            }
+            float w=visible*max(0.,front)*(1.-smoothstep(.0,1.,hitT/reach));
+            // Emission follows the animated, lit texels at the hit. Saturated
+            // hot surfaces radiate more than equally bright neutral paint.
+            float peak=max(flux.r,max(flux.g,flux.b));
+            float chroma=peak-min(flux.r,min(flux.g,flux.b));
+            float hot=smoothstep(.72,.99,peak)*smoothstep(.20,.75,chroma);
+            bounce+=giWeight*flux*flux*w*(1.+5.*hot);
+        }
+    }
+    return vec4(bounce,ao);
+}
+
+// Inverse depth varies linearly across a projected plane. At shallow
+// angles, rejecting neighbours by raw depth cuts the filter into rows.
+// Predict their depth from the receiver normal before testing for a step.
+vec4 filterLight(ivec2 p,int center,int axis){
+    vec4 mid=readReceiver(center);
+    if(all(equal(mid.xyz,vec3(0.))))return vec4(0.);
+    vec2 ndc=2.*(vec2(p)+.5)/vec2(dims)-1.;
+    vec4 ray=screenRays*vec4(ndc,1.,0.);
+    vec4 stepRay=screenRays[axis]*(2./float(dims[axis]));
+    float facing=dot(mid.xyz,ray.xyz);
+    float slope=abs(facing)>1.e-6?(mid.w+ray.w)*dot(mid.xyz,stepRay.xyz)/facing-stepRay.w:0.;
+    float tolerance=max(.009*mid.w,2.4e-7);
+    vec2 total=vec2(0.);
+    vec4 value=vec4(0.);
+    // Diffuse light can spread widely. Keep the contact AO kernel small.
+    int radius=(options&32u)!=0u?border:7;
+    for(int k=-radius;k<=radius;++k){
+        int peer=center+k*(axis==0?1:8);
+        vec4 info=readReceiver(peer);
+        float error=abs(info.w-(mid.w+float(k)*slope));
+        float matchPlane=smoothstep(.82,.98,dot(info.xyz,mid.xyz))*
+                (1.-smoothstep(.2*tolerance,tolerance,error));
+        // Smooth at the centre and the edge, so individual hot hits
+        // leave no kink as they enter or move across the support.
+        vec2 t=min(vec2(1.),float(abs(k))/vec2(float(border+1),8.));
+        vec2 w=(1.-t*t)*(1.-t*t*t*t)*matchPlane;
+        value+=decodeLight(peer)*w.xxxy;
+        total+=w;
+    }
+    return value/max(total.xxxy,vec4(.001));
+}
+
+void traceRows(ivec2 origin,bool rtAO,bool rtGI){
+    int lane=int(gl_LocalInvocationIndex);
+    for(int i=lane;i<rowWidth+2*border;i+=128){
+        ivec2 q=origin+ivec2(i-border,0);
+        float sampleZ=texelFetch(depth,crop(q),0).x;
+        float z=max(.000002,1.-sampleZ);
+        vec3 n=vec3(0.);
+        vec4 value=vec4(0.);
+        if(z>.00001&&screenRays[3].w<0.&&all(equal(q,crop(q))))
+            value=traceWorld(q,sampleZ,rtAO,rtGI,n);
+        irradiance[i]=encodeLight(value);
+        receiverInfo[i]=uvec2(packSnorm4x8(vec4(n,0.)),floatBitsToUint(z));
+    }
+    barrier();
+    for(int x=lane;x<rowWidth;x+=128){
+        ivec2 p=origin+ivec2(x,0);
+        if(p.x>=dims.x)break;
+        int center=x+border;
+        imageStore(indirect,ivec3(p,0),uvec4(encodeLight(filterLight(p,center,0)),receiverInfo[center]));
+    }
+}
+void loadColumns(ivec2 origin){
+    int lane=int(gl_LocalInvocationIndex);
+    for(int i=lane;i<tileSamples;i+=128){
+        ivec2 q=origin+ivec2(i%8,i/8-border);
+        uvec4 data=all(equal(crop(q),q))?imageLoad(indirect,ivec3(q,0)):uvec4(0);
+        irradiance[i]=data.xy;
+        receiverInfo[i]=data.zw;
+    }
+    barrier();
+}
+// Accumulate linear irradiance before exposure, albedo, reflections and
+// bloom. Store the receiver's clip W and normal to reject disocclusions.
+vec4 accumulateLight(ivec2 p,int center,float z,vec4 fresh){
+    float depthW;
+    vec3 world=receiver(p,z,depthW);
+    vec3 normal=readReceiver(center).xyz;
+    float age=1.;
+    int slot=lightOrigin.w&1;
+    if(lightOrigin.w!=0&&dot(normal,normal)>.5){
+        vec4 prior=priorVP*vec4(world,1.);
+        if(prior.w>.001){
+            vec2 uv=(.5+.5*prior.xy/prior.w)*vec2(dims)+previousJitter-.5;
+            // Avoid accumulating projection roundoff at integer centres.
+            if(all(lessThan(abs(uv-vec2(p)),vec2(.001))))uv=vec2(p);
+            ivec2 origin=ivec2(floor(uv));
+            vec2 sub=fract(uv);
+            vec4 hist=vec4(0.);
+            float weight=0.,samples=0.;
+            // A grazing plane spans more depth per pixel. Bound this
+            // tolerance so a foreground edge never admits distant history.
+            float pixel=2.*depthW*length(screenRays[0].xyz)/float(dims.x);
+            float facing=abs(dot(normal,normalize(world-screenRays[3].xyz)));
+            float tolerance=max(.12,1.6*pixel/max(.16,facing));
+            for(int i=0;i<4;i++){
+                ivec2 offset=ivec2(i&1,i>>1);
+                ivec2 q=origin+offset;
+                if(any(notEqual(q,crop(q))))continue;
+                vec2 pair=mix(1.-sub,sub,vec2(offset));
+                uvec4 old=imageLoad(indirect,ivec3(q,2-slot));
+                vec4 receiverData=unpackSnorm4x8(old.z);
+                float trust=smoothstep(.88,.985,dot(receiverData.xyz,normal));
+                trust*=1.-smoothstep(.35,1.,abs(uintBitsToFloat(old.w)-prior.w)/tolerance);
+                float w=pair.x*pair.y*trust;
+                samples+=w*receiverData.w*127.;
+                hist+=w*vec4(unpackHalf2x16(old.x),unpackHalf2x16(old.y));
+                weight+=w;
+            }
+            if(weight>.25){
+                hist/=weight;
+                // React quickly to a switched light, changed colour or
+                // moving occluder even when the receiver itself is static.
+                vec4 diff=abs(hist-fresh);
+                vec3 rgb=diff.rgb/(vec3(.07)+.65*max(hist.rgb,fresh.rgb));
+                float change=max(max(rgb.x,rgb.y),max(rgb.z,diff.w*5.));
+                float trust=smoothstep(.25,.85,weight)*(1.-smoothstep(.34,1.,change));
+                age=min(32.,1.+samples/weight*trust);
+                if(any(notEqual(encodeLight(fresh),encodeLight(hist))))
+                    fresh=mix(fresh,hist,(1.-1./age)*trust);
+            }
+        }
+    }
+    // Display exactly what was retained. A fixed camera with an
+    // unchanged sample must be bit-stable from the first frame.
+    uvec2 encoded=encodeLight(fresh);
+    imageStore(indirect,ivec3(p,1+slot),uvec4(encoded,
+               packSnorm4x8(vec4(normal,age/127.)),floatBitsToUint(depthW)));
+    return vec4(unpackHalf2x16(encoded.x),unpackHalf2x16(encoded.y));
+}
+void resolveLight(ivec2 p,ivec2 local,float z,bool rtAO,bool rtGI,inout vec3 base){
+    int center=local.x+8*(local.y+border);
+    vec4 value=accumulateLight(p,center,z,filterLight(p,center,1));
+    float keep=1.-smoothstep(.58,.98,max(base.r,max(base.g,base.b)));
+    vec3 albedo=base;
+    // Keep hot cores emissive, but retain local contrast on cooler borders
+    // and at the base of geometry adjacent to bright animated materials.
+    if(rtAO)base*=1.-mix(.24,1.,keep)*min(.49,1.08*value.w);
+    if(rtGI) {
+        // Retain some incoming radiance on dark receivers. Compress the
+        // bright end continuously so saturated emitters can colour a plinth.
+        vec3 exposure=(.24+.80*albedo)*.86*value.rgb;
+        base+=(1.-exp(-exposure))*(1.-base)*mix(.38,1.,keep);
+    }
+}
+
+void shadePixel(ivec2 origin,ivec2 local,bool rtAO,bool rtGI) {
+    ivec2 p=origin+local;
+    if(any(greaterThanEqual(p,dims)))return;
+    vec4 raw=texelFetch(scene,p,0);
+    float sampleZ=texelFetch(depth,p,0).x;
+    float iz=max(.000002,1.-sampleZ);
+    if((options&8u)!=0u){
+        float z=smoothstep(-17.,-3.,log2(iz));
+        imageStore(result,p,vec4(vec3(z),raw.a));return;
+    }
+    vec3 base=raw.rgb;
+    bool ao=(options&1u)!=0u, gi=(options&2u)!=0u, bloom=(options&4u)!=0u;
+    ao=ao&&!rtAO;
+    gi=gi&&!rtGI;
+    bool specular=mirror(p,sampleZ,base);
+    if(rtAO||rtGI){
+        if(!specular&&iz>0.00001)resolveLight(p,local,sampleZ,rtAO,rtGI,base);
+        else imageStore(indirect,ivec3(p,1+(lightOrigin.w&1)),uvec4(0));
+    }
+    if(!specular&&(ao||gi)&&iz>0.00001){
+        vec3 c=position(p);
+        vec3 N=cross(tangent(p,ivec2(0,1),c),tangent(p,ivec2(1,0),c));
+        N*=inversesqrt(max(dot(N,N),1e-14));
+        float pixel=c.z*2./float(dims.x);
+        if(ao||gi) {
+            float radius=clamp(36./pixel,7.,float(dims.y)*.055);
+            float range=radius*pixel;
+            // Low-amplitude interleaved rotation decorrelates the sampling spokes.
+            float phi=2.4*fract(52.982*fract(dot(vec2(p),vec2(.06711056,.00583715))));
+            vec2 dir=vec2(cos(phi),sin(phi));
+            const mat2 rotor=mat2(-.73737,.67549,-.67549,-.73737);
+            float occlusion=0.;
+            vec3 bounce=vec3(0.);
+            for(int i=0;i<20;i++){
+                float s=(float(i)+1.)*.05;
+                ivec2 q=crop(p+ivec2(round(dir*(1.+s*s*radius))));
+                dir=rotor*dir;
+                vec3 diff=position(q)-c;
+                float d2=max(dot(diff,diff),1.e-10);
+                float horizon=max(0.,dot(N,diff)*inversesqrt(d2)-.075);
+                float falloff=1.-smoothstep(.0,range*range*2.6,d2);
+                float w=horizon*falloff;
+                occlusion+=w;
+                if(gi){
+                    vec3 rgb=texelFetch(scene,q,0).rgb;
+                    // Approximate visible diffuse transport. No off-screen emission.
+                    bounce+=w*rgb*rgb;
+                }
+            }
+            float keepLights=1.-smoothstep(.55,1.,max(base.r,max(base.g,base.b)));
+            if(ao)base*=1.-keepLights*min(.52,occlusion*(2.25/20.));
+            if(gi)base+=keepLights*(.16+.84*raw.rgb)*sqrt(bounce/20.)*.45;
+        }
+    }
+    if(bloom||hasHeat())glow(p,raw,base);
+    illuminatePickups(p,base,specular);
+    imageStore(result,p,vec4(clamp(base,0.,1.),raw.a));
+}
+void main() {
+    dims=textureSize(scene,0);
+    bool rtAO=(options&16u)!=0u, rtGI=(options&32u)!=0u;
+    if((options&128u)!=0u){
+        traceRows(ivec2(gl_WorkGroupID.xy)*ivec2(rowWidth,1),rtAO,rtGI);
+        return;
+    }
+    ivec2 origin=ivec2(gl_WorkGroupID.xy)*ivec2(8,32);
+    if((rtAO||rtGI)&&(options&8u)==0u)loadColumns(origin);
+    for(int i=int(gl_LocalInvocationIndex);i<256;i+=128)
+        shadePixel(origin,ivec2(i%8,i/8),rtAO,rtGI);
+}

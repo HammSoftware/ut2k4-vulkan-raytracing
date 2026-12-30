@@ -1,0 +1,17 @@
+OBJ LOAD FILE="..\Textures\HammLabMaterials.utx"
+OBJ LOAD FILE="..\StaticMeshes\AW-2004Crystals.usx"
+OBJ LOAD FILE="..\Textures\AW-Metals.utx"
+OBJ LOAD FILE="..\Textures\AW-Shaders.utx"
+OBJ LOAD FILE="..\StaticMeshes\Albatross_architecture.usx"
+OBJ LOAD FILE="..\StaticMeshes\AntalusStatic.usx"
+OBJ LOAD FILE="..\StaticMeshes\DemoMeshes.usx"
+OBJ LOAD FILE="..\Textures\HumanoidArchitecture.utx"
+OBJ LOAD FILE="..\Textures\SC_Water.utx"
+OBJ LOAD FILE="..\StaticMeshes\ShiptechHardware.usx"
+MAP IMPORT FILE=..\DM-VulkanLab.t3d
+SELECT NONE
+MAP REBUILD
+LIGHT APPLY
+PATHS DEFINE
+MAP SAVE FILE=..\Maps\DM-VulkanLab.ut2
+MAP EXPORT FILE=..\HammOut.t3d

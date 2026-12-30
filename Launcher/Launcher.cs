@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+[assembly: System.Reflection.AssemblyTitle("Vulkan for UT2K4")]
+[assembly: System.Reflection.AssemblyProduct("Vulkan for UT2K4")]
+
+namespace Hamm {
+    sealed partial class LaunchWindow : DarkForm {
+        const int W=900,H=620;
+        internal const string Caption="Vulkan for UT2K4";
+        const int CardTop=188, CardStep=116;
+        readonly string root;
+        readonly Dictionary<Control,Rectangle> layout=new Dictionary<Control,Rectangle>();
+        readonly TextBox location=new TextBox();
+        readonly ToolTip tip=new ToolTip();
+        readonly Component[] components=Component.List();
+        readonly Tile[] install,remove;
+        readonly Tile browse,refresh,launch,launchLab,checkUpdates;
+        string status="", log="", game="";
+        bool error,busy,localUpgrade,unverified;
+        int inspection;
+        float zoom=1;
+        int left,top;
+        Font pathFont;
+
+        public LaunchWindow(string folder) {
+            root=folder;
+            SuspendLayout();
+            Text=Caption; BackColor=Ink.Bg; DoubleBuffered=true;
+            AutoScaleMode=AutoScaleMode.None;
+            FormBorderStyle=FormBorderStyle.FixedSingle;
+            MaximizeBox=false;
+            StartPosition=FormStartPosition.CenterScreen;
+            SetStyle(ControlStyles.ResizeRedraw,true);
+            Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            checkUpdates=ButtonAt("Check for updates",574,28,186,40,delegate {
+                if(!busy)Updates.Check(this,Installer.GameRoot(location.Text));
+            },"header");
+            ButtonAt("About",772,28,97,40,delegate {
+                using(var dialog=PanelDialog.About(zoom,Icon))dialog.ShowDialog(this);
+            },"header");
+            location.BorderStyle=BorderStyle.None;
+            location.BackColor=Ink.Card;
+            location.ForeColor=Ink.White;
+            location.AccessibleName="UT2004 game folder";
+            location.Text=Installer.FindGame(root);
+            location.TextChanged+=delegate{ ValidatePath(); };
+            location.Leave+=delegate { location.SelectionStart=0; location.SelectionLength=0; location.ScrollToCaret(); };
+            tip.SetToolTip(location,@"Select the folder containing System\UT2004.exe.");
+            Add(location,49,133,630,24);
+            browse=ButtonAt("Browse…",711,120,158,46,Choose);
+            install=new Tile[components.Length];
+            remove=new Tile[components.Length];
+            for(int i=0;i<components.Length;i++) {
+                Component item=components[i];
+                int y=CardTop+31+i*CardStep;
+                if(item.Id=="Lab") {
+                    launchLab=ButtonAt("Launch Lab",410,y,132,43,LaunchGame,"install");
+                    launchLab.AccessibleName="Launch DM-VulkanLab";
+                    launchLab.AccessibleDescription="Play a local DeathMatch against three bots.";
+                    tip.SetToolTip(launchLab,launchLab.AccessibleDescription);
+                }
+                install[i]=ButtonAt("Install",554,y,137,43,delegate{ Apply(item,false); },"install");
+                remove[i]=ButtonAt("Uninstall",703,y,146,43,delegate{ Apply(item,true); },"remove");
+                remove[i].AccessibleName="Uninstall "+item.Title;
+                tip.SetToolTip(remove[i],"Only unchanged files installed by this installer will be removed.");
+            }
+            refresh=ButtonAt("Refresh",505,550,99,43,delegate{ ValidatePath(); });
+            ButtonAt("View log",615,550,99,43,ShowLog);
+            launch=ButtonAt("Launch game",726,550,143,43,LaunchGame,"play");
+            Shown+=delegate{ RefreshInstallation(); };
+            ValidatePath();
+            ResumeLayout(false);
+            float dpi;
+            using(var g=CreateGraphics())dpi=g.DpiX/96f;
+            Rectangle screen=Screen.FromPoint(Cursor.Position).WorkingArea;
+            float limit=Math.Min((screen.Width-32f)/W,(screen.Height-72f)/H);
+            ClientSize=Dimensions(Math.Min(dpi,limit));
+            Arrange();
+            ActiveControl=browse;
+        }
+
+        static Size Dimensions(float scale) { return new Size((int)(scale*W),(int)(scale*H)); }
+
+        void Add(Control control,int x,int y,int w,int h) {
+            control.TabIndex=layout.Count;
+            layout.Add(control,new Rectangle(x,y,w,h)); Controls.Add(control);
+        }
+        Tile ButtonAt(string label,int x,int y,int w,int h, EventHandler callback,string kind="command") {
+            var control=new Tile(label,kind);
+            control.Click+=callback;
+            Add(control,x,y,w,h);
+            return control;
+        }
+        protected override void OnResize(EventArgs e) {
+            base.OnResize(e);
+            if(launch!=null && WindowState!=FormWindowState.Minimized) Arrange();
+        }
+
+        void Arrange() {
+            if(ClientSize.Width<20||ClientSize.Height<20) return;
+            zoom=Math.Min(ClientSize.Width/(float)W,ClientSize.Height/(float)H);
+            left=(int)((ClientSize.Width-W*zoom)/2);
+            top=(int)((ClientSize.Height-H*zoom)/2);
+            SuspendLayout();
+            // WinForms keeps the original Font when assigned an equal instance.
+            // Reuse it until the scale actually changes, including before handle creation.
+            float fontSize=15*zoom;
+            if(pathFont==null || pathFont.Size!=fontSize) {
+                var old=pathFont;
+                pathFont=new Font("Segoe UI",fontSize,GraphicsUnit.Pixel);
+                location.Font=pathFont;
+                if(old!=null)old.Dispose();
+            }
+            foreach(var pair in layout) {
+                var t=pair.Key as Tile;
+                if(t!=null) t.Zoom=zoom;
+                var r=pair.Value;
+                pair.Key.SetBounds(left+(int)Math.Round(r.X*zoom),top+(int)Math.Round(r.Y*zoom),
+                    (int)Math.Round(r.Width*zoom),(int)Math.Round(r.Height*zoom));
+            }
+            ResumeLayout(false);
+            Invalidate(true);
+        }
+
+
+        void Choose(object sender,EventArgs e) {
+            using(var f=new OpenFileDialog()) {
+                f.Title="Select UT2004.exe in the System folder"; f.Filter="Unreal Tournament 2004|UT2004.exe";
+                f.CheckFileExists=true;f.RestoreDirectory=true;f.FileName="UT2004.exe";
+                string initial=Installer.GameRoot(location.Text);
+                if(initial!="")f.InitialDirectory=Path.Combine(initial,"System");
+                if(f.ShowDialog(this)!=DialogResult.OK) return;
+                var game=Installer.GameRoot(f.FileName);
+                if(game=="")Report("Please select UT2004.exe in the System folder.",true);
+                else location.Text=game;
+            }
+        }
+
+
+        void Report(string text,bool failure) {
+            error=failure;
+            status=text.Replace("\r"," ").Replace("\n"," ").Trim();
+            Invalidate();
+        }
+
+        void LaunchGame(object sender,EventArgs e) {
+            if(busy)return;
+            string target=Installer.GameRoot(location.Text);
+            if(target=="" || target!=game) {ValidatePath();return;}
+            bool lab=sender==launchLab;
+            if(lab && !Installer.LabReady(target,Installer.NonEmpty)) {
+                RefreshInstallation();
+                Report("Install the test map and textures to launch Vulkan Lab.",true);
+                return;
+            }
+            try {
+                using(Process.Start(Installer.GameCommand(target,lab))) {}
+                Report(lab?"DM-VulkanLab started.":"UT2004 started.",false);
+            } catch(Exception ex) {
+                log=ex.Message;
+                Report("Could not start UT2004. See the log for details.",true);
+            }
+        }
+
+        void ValidatePath() {
+            if(busy)return;
+            RefreshInstallation();
+            if(game=="")Report(@"Select the folder containing System\UT2004.exe.",true);
+            else if(!Installer.NonEmpty(Path.Combine(root,"Install.ps1")))
+                Report("Install.ps1 is missing. Extract the complete package.",true);
+            else Report("Close UT2004 and UnrealEd before making changes.",false);
+        }
+
+        void UpdateButtons() {
+            location.ReadOnly=busy;
+            browse.Enabled=refresh.Enabled=checkUpdates.Enabled=!busy;
+            launch.Enabled=!busy && game!="";
+            launchLab.Enabled=!busy && Installer.LabReady(game,Installer.NonEmpty);
+            for(int i=0;i<components.Length;i++) {
+                var item=components[i];
+                bool upgrade=item.Id=="Driver" && localUpgrade;
+                install[i].Text=upgrade?"Update":item.LegacyLab?"Upgrade":"Install";
+                install[i].AccessibleName=install[i].Text+" "+item.Title;
+                install[i].Enabled=!busy && (item.CanInstall || upgrade);
+                remove[i].Enabled=!busy && item.CanRemove;
+                install[i].AccessibleDescription=remove[i].AccessibleDescription=
+                    (item.Id=="Driver"?"Experimental. ":"")+item.Description+" "+item.State;
+            }
+            Invalidate(true);
+        }
+
+        void DisplayVersion(Component driver,string version) {
+            unverified=driver.Owned && version=="NONE";
+            localUpgrade=driver.Present && driver.Owned && driver.Available &&
+                         version!="NONE" && Updates.CanUpdate(version);
+            if(driver.Present && driver.Owned) {
+                driver.State=version=="NONE"?"Installation not verified":
+                    version=="LEGACY"?"Installed · Legacy version":"Installed · v"+version;
+                if(localUpgrade)driver.State+="   →   Update to v"+Updates.VersionText;
+            }
+            UpdateButtons();
+        }
+
+        internal async void RefreshInstallation() {
+            if(busy || IsDisposed)return;
+            int request=++inspection;
+            string target=game=Installer.GameRoot(location.Text);
+            localUpgrade=unverified=false;
+            foreach(var item in components)item.Inspect(root,target,Installer.NonEmpty);
+            var driver=components[0];
+            bool inspect=Visible && driver.Present && driver.CanRemove;
+            if(inspect)driver.State="Checking installed version…";
+            UpdateButtons();
+            if(!inspect)return;
+            try {
+                // A user can still edit the path while the read-only status check runs.
+                await Task.Delay(200);
+                if(request!=inspection || IsDisposed)return;
+                string result=await Task.Run(()=>Updates.Installed(target));
+                if(request!=inspection || IsDisposed)return;
+                DisplayVersion(driver,result);
+            } catch(Exception ex) {
+                if(request!=inspection || IsDisposed)return;
+                unverified=true;
+                driver.State="Could not verify installation · See log";
+                log+=Environment.NewLine+"Driver version check failed. "+ex.Message;
+                UpdateButtons();
+            }
+        }
+
+        async void Apply(Component item,bool uninstall) {
+            if(busy)return;
+            if(game=="" || game!=Installer.GameRoot(location.Text)) {ValidatePath();return;}
+            string target=game;
+            bool upgrade=!uninstall && item.Id=="Driver" && localUpgrade;
+            item.Inspect(root,target,Installer.NonEmpty);
+            if(uninstall?!item.CanRemove:upgrade?!(item.Present && item.Owned && item.Available):!item.CanInstall) {
+                ValidatePath();
+                return;
+            }
+            if(uninstall && MessageBox.Show(this,"Uninstall "+item.Title+" from this game folder?\n\n"+target,
+                Caption,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            ++inspection;
+            busy=true;
+            UpdateButtons();
+            string action=uninstall?"Uninstalling":upgrade?"Updating":"Installing";
+            Report(action+" "+item.Title+"…",false);
+            log=status+Environment.NewLine+target+Environment.NewLine;
+            try {
+                if(upgrade) {
+                    await Task.Run(delegate {
+                        Updates.Apply(target);
+                        if(Updates.Installed(target)!=Updates.VersionText)
+                            throw new IOException("Could not verify the updated driver version.");
+                    });
+                } else log+=await Task.Run(()=>Installer.Apply(root,uninstall,item.Id,target));
+                item.Inspect(root,target,Installer.NonEmpty);
+                if(uninstall?item.Owned:!item.Present)
+                    throw new IOException("The final file check failed.");
+                Report(item.Title+(uninstall?" uninstalled.":upgrade?" updated to v"+Updates.VersionText+".":" installed."),false);
+                if(uninstall && item.Present)Report("Modified or unmanaged files were kept.",false);
+                log+=Environment.NewLine+status;
+            } catch(Exception ex) {
+                log+=Environment.NewLine+ex.Message;
+                Report(action+" "+item.Title+" failed. See the log.",true);
+            } finally {busy=false;RefreshInstallation();}
+        }
+
+        void ShowLog(object sender,EventArgs e) {
+            using(var f=new Font("Consolas",14*zoom,GraphicsUnit.Pixel))
+            using(var dialog=new DarkForm())
+            using(var box=new TextBox()) {
+                dialog.Text="Activity log";dialog.Icon=Icon;
+                dialog.StartPosition=FormStartPosition.CenterParent;
+                dialog.ClientSize=new Size((int)(796*zoom),(int)(420*zoom));
+                dialog.BackColor=Ink.Card; dialog.Padding=new Padding(16);
+                box.Multiline=true;box.ReadOnly=true;box.ScrollBars=ScrollBars.Vertical;
+                box.BackColor=Ink.Card;box.ForeColor=Ink.White;box.BorderStyle=BorderStyle.None;
+                box.Dock=DockStyle.Fill;box.Font=f;
+                box.Text=String.IsNullOrEmpty(log)?status:log;
+                dialog.Controls.Add(box);
+                dialog.Shown+=delegate{box.SelectionStart=box.TextLength;box.ScrollToCaret();};
+                dialog.ShowDialog(this);
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            if(busy && e.CloseReason==CloseReason.UserClosing) {
+                e.Cancel=true;
+            }
+            base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if(disposing) {
+                tip.Dispose();
+            }
+            base.Dispose(disposing);
+            if(disposing && pathFont!=null) {
+                pathFont.Dispose();
+                pathFont=null;
+            }
+        }
+
+
+        internal void PaintHeaderBehind(Graphics g,Point origin) {
+            var state=g.Save();
+            g.TranslateTransform(left-origin.X,top-origin.Y);
+            g.ScaleTransform(zoom,zoom);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            Ink.Landscape(g,W);
+            g.Restore(state);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            var g=e.Graphics;
+            PaintHeaderBehind(g,Point.Empty);
+            g.TranslateTransform(left,top);g.ScaleTransform(zoom,zoom);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            Ink.Symbol(g,33,27,"logo");
+            Ink.Label(g,Caption,103,13,540,45,31,Ink.White,true);
+            Ink.Label(g,"Unreal Tournament 2004   ·   Win64",104,54,438,23,14,Ink.Grey);
+            Ink.Box(g,375,23,101,28,13,Color.FromArgb(25,57,58),Color.FromArgb(54,118,108));
+            Ink.Label(g,"v"+Updates.VersionText,375,23,101,28,14,Ink.Mint,true,true);
+            Ink.Label(g,"GAME FOLDER",32,91,380,23,13,Ink.Grey,true);
+            Ink.Box(g,31,120,667,46,8,Ink.Card,location.Focused?Ink.Mint:Ink.Line);
+            for(int i=0;i<components.Length;i++) {
+                int y=CardTop+i*CardStep;
+                Component item=components[i];
+                Ink.Box(g,31,y,838,105,11,Ink.Card,Ink.Line);
+                Ink.Symbol(g,50,y+28,item.Id);
+                Ink.Label(g,item.Title,112,y+10,420,30,19,Ink.White,true);
+                if(item.Id=="Driver") {
+                    Ink.Box(g,350,y+13,113,25,12,Color.FromArgb(49,39,35),Color.FromArgb(104,75,58));
+                    Ink.Label(g,"Experimental",350,y+13,113,25,13,Ink.Hint,true,true);
+                }
+                int textWidth=item.Id=="Lab"?290:426;
+                Ink.Label(g,item.Description,112,y+41,textWidth,22,14.3f,Ink.Grey);
+                var tone=item.Id=="Driver" && unverified?Ink.Hint:
+                    item.Present && item.Owned?Ink.Mint:Ink.Grey;
+                Ink.Label(g,item.State,112,y+65,textWidth,23,13.7f,tone,true);
+            }
+            using(var dot=new SolidBrush(error?Ink.Hint:busy?Color.SkyBlue:Ink.Mint))g.FillEllipse(dot,34,567,8,8);
+            Ink.Label(g,status,55,553,437,36,14.5f,error?Ink.Hint:Ink.Grey);
+        }
+
+        // Draw into an already occupied surface, as the WinForms double
+        // buffer does when a sibling was painted immediately beforehand.
+        bool CheckHeaderPaint(Tile button) {
+            using(var a=new Bitmap(button.Width,button.Height))
+            using(var b=new Bitmap(button.Width,button.Height)) {
+                foreach(var image in new[]{a,b}) {
+                    using(var g=Graphics.FromImage(image)) {
+                        g.Clear(image==a?Color.Magenta:Color.Lime);
+                        using(var args=new PaintEventArgs(g,button.ClientRectangle))
+                            InvokePaint(button,args);
+                    }
+                }
+                int textPixels=0;
+                for(int y=0;y<a.Height;y++)
+                    for(int x=0;x<a.Width;x++) {
+                        var c=a.GetPixel(x,y);
+                        if(c.ToArgb()!=b.GetPixel(x,y).ToArgb())return false;
+                        if(c.R>180 && c.G>180 && c.B>180)textPixels++;
+                    }
+                return textPixels>10;
+            }
+        }
+
+        static int CheckStartup() {
+            int check=Installer.Check();
+            if(check!=0)return check;
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            using(var window=new LaunchWindow(AppDomain.CurrentDomain.BaseDirectory)) {
+                if(window.FormBorderStyle!=FormBorderStyle.FixedSingle || window.MaximizeBox)return 10;
+                var cards=new[]{window.install[0],window.remove[0],window.install[1],window.remove[1],
+                                window.launchLab,window.install[2],window.remove[2],window.refresh};
+                for(int i=1;i<cards.Length;i++)
+                    if(cards[i].TabIndex<=cards[i-1].TabIndex)return 28;
+                window.location.Text="";
+                foreach(float scale in new[]{.84f,1f,1.25f,2f,1f}) {
+                    window.ClientSize=Dimensions(scale);
+                    window.Arrange();window.Arrange();
+                    if(window.install[1].Bottom>=window.launchLab.Top || window.launchLab.Top!=window.install[2].Top ||
+                       window.launchLab.Right>=window.install[2].Left || window.launchLab.Bottom>=window.refresh.Top)return 29;
+                    foreach(var control in window.layout.Keys) {
+                        var tile=control as Tile;
+                        if(tile!=null && tile.Kind=="header" && !window.CheckHeaderPaint(tile))return 15;
+                    }
+                    if(!Object.ReferenceEquals(window.location.Font,window.pathFont))return 11;
+                    if(window.location.Handle==IntPtr.Zero || window.location.Font.GetHeight()<=0)return 12;
+                    if(window.launch.Enabled || window.launchLab.Enabled ||
+                       Array.Exists(window.install,t=>t.Enabled) || Array.Exists(window.remove,t=>t.Enabled))return 13;
+                    using(var about=PanelDialog.About(scale,window.Icon)) {
+                        var website=about.Controls[1] as LinkLabel;
+                        var repo=about.Controls[2] as LinkLabel;
+                        if(website==null || website.Tag as string!=PanelDialog.Website ||
+                           repo==null || repo.Tag as string!=PanelDialog.Repository)return 14;
+                    }
+                }
+                // Simulate an existing, installer-owned installation without running any scripts.
+                var driver=window.components[0];
+                driver.Inspect(window.root,@"T:\Game",file=>true);
+                window.DisplayVersion(driver,Updates.VersionText);
+                if(window.install[0].Enabled || !driver.State.Contains(Updates.VersionText))return 20;
+                window.DisplayVersion(driver,"LEGACY");
+                if(window.install[0].Enabled!=Updates.CanUpdate("LEGACY") ||
+                    window.install[0].Text!=(Updates.CanUpdate("LEGACY")?"Update":"Install"))return 21;
+                driver.Inspect(window.root,@"T:\Game",file=>!file.EndsWith(".dat"));
+                window.DisplayVersion(driver,"LEGACY");
+                if(window.install[0].Enabled || window.remove[0].Enabled)return 22;
+            }
+            return 0;
+        }
+
+        [STAThread]
+        public static int Main(string[] args) {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            if(args.Length==1 && (args[0]=="--selftest" || args[0]=="-selftest"))return CheckStartup();
+            if(args.Length!=0)return 9;
+            using(var main=new LaunchWindow(AppDomain.CurrentDomain.BaseDirectory))Application.Run(main);
+            return 0;
+        }
+    }
+}
