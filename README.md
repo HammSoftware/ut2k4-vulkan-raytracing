@@ -10,6 +10,7 @@ UT2004 loads `VulkanDrv.VulkanRenderDevice` as a render device. The driver draws
 
 ## What changes in the game
 
+- **Ultrawide support** includes 21:9 and 32:9 displays. With the game’s Horizontal+ field of view, you see more on either side while keeping the same vertical view.
 - **Ray-traced reflections** show moving players, weapons and scenery in compatible glass, metal and water. Try walking sideways in front of the Lab mirror. You can trace one to four bounces. Two is the default.
 - **Global illumination (RTGI)** lets light bounce once from a nearby surface. At the Lab's Surface station, watch the colour of the lava spill onto the blocks.
 - **Ambient occlusion (RTAO)** adds soft shadows where objects meet. Look under the blocks and along the seams between walls and floors.
@@ -21,7 +22,7 @@ With reflections on, the Classic Sniper Rifle also shows the aiming point in the
 ## Requirements
 
 - **Windows 11, 64-bit** is the supported operating system. Windows 10 x64 may also work with a suitable [Vulkan driver](https://developer.nvidia.com/vulkan-driver), but is untested and unsupported.
-- **Unreal Tournament 2004, build 3374 Win64, revision `185bad7f`**. The installer checks `Core.dll` and `Engine.dll`. You supply the game.
+- **Unreal Tournament 2004 with the [OldUnreal community patch](https://github.com/OldUnreal/UT2004Patches), build 3374 Win64, revision `185bad7f`**. Check the build label in `System\UT2004.log`. The [OldUnreal downloads](https://github.com/OldUnreal/UT2004Patches/releases) include several builds numbered 3374. Only the exact `Core.dll` and `Engine.dll` pair for this revision passes the installer check.
 - **A GPU and driver with Vulkan 1.3**, dynamic rendering and swapchain support. Install a current graphics driver and check its Vulkan support.
 - **NVIDIA GeForce RTX** for supported ray-traced reflections, RTGI and RTAO in this release. We plan to test and support AMD and Intel GPUs for Vulkan and ray tracing in future releases.
 - **NVIDIA DLSS runtime** for DLSS and DLAA. The installer includes it as an optional component. GeForce RTX 20 series and newer support Super Resolution and DLAA. Frame Generation requires RTX 40 series or newer for 2× and RTX 50 series for 4×. The menu shows the modes reported by your driver and runtime. [NVIDIA DLSS compatibility](https://www.nvidia.com/en-us/geforce/technologies/dlss/)
@@ -47,8 +48,6 @@ Open **Settings → Vulkan**, select the effects you want and click **Apply**. S
 
 Install **Test map** and click **Launch Lab** to join a local DeathMatch against three bots, even if your profile is set to spectate. You can also choose **Instant Action → DeathMatch → Vulkan Lab** or type `open DM-VulkanLab` in the console.
 
-The map browser uses a crop of the in-game shot below. Xan and Gorge use the original UT2004 models and animations. You can see the same fight in the mirror behind them.
-
 ![Xan firing a shock projectile at an airborne Gorge in the mirror test](docs/screenshots/lab-duel.png)
 
 Six test rooms share a central corridor. Start at **02 Mirror** and switch reflections off and on. At **05 Motion**, follow the rotor and the pool as you move. At **06 Surface**, compare the metal, shadows and indirect light with each effect switched on separately.
@@ -57,13 +56,11 @@ Six test rooms share a central corridor. Start at **02 Mirror** and switch refle
 
 ## Original maps
 
-We captured the maps at 1920 × 1200 with DLAA at native resolution, 2× Frame Generation, RTGI, RTAO and four reflection bounces together. A still frame shows the lighting and reflections. To see the difference in motion, try switching Frame Generation on and off in the Lab.
-
-**DM-Icetomb** • Look for the columns reflected in the frozen pool.
+**DM-Icetomb** • This original map is a great showcase for the raytraced reflections.
 
 ![The blue ice hall and its reflections in DM-Icetomb](docs/screenshots/ice-tomb.png)
 
-**DM-Rankin** • Xan is airborne on the right. Look for his reflection in the glass just left of the centre frame and the purple light from the Shock Rifle on the floor.
+**DM-Rankin** • Look for the reflection in the glass and the purple light from the Shock Rifle on the floor.
 
 ![Reflections on the industrial windows in DM-Rankin](docs/screenshots/rankin.png)
 
@@ -97,7 +94,7 @@ The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004
 
 **Found a bug or have a suggestion?** Please send [ut2k4@hamm-software.com](mailto:ut2k4@hamm-software.com) a screenshot, the map name, your GPU and driver version, your Vulkan settings and the steps to reproduce it.
 
-Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the output of `Get-FileHash .\Vulkan-for-UT2K4-v0.1.0-Win64.zip -Algorithm SHA256` in PowerShell with the published `SHA256SUMS.txt` before extracting the archive. We scan the official package for viruses and malware before publication. A scan cannot guarantee the absence of all threats.
+Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the output of `Get-FileHash .\Vulkan-for-UT2K4-v0.1.0-Win64.zip -Algorithm SHA256` in PowerShell with the published `SHA256SUMS.txt` before extracting the archive. We scanned the 0.1.0 package with Microsoft Defender before publication. No threats were detected. See the [release notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/tag/v0.1.0) for Hamm Software’s guarantee and its scope.
 
 Provided as is, without warranty of completeness, compatibility or correct operation. Project code is available under the [Mozilla Public License 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.md) for the UrGLDrv adapter, NVIDIA runtime and other dependencies.
 
