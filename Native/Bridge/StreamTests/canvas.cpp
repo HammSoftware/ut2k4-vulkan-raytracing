@@ -1352,11 +1352,13 @@ int main(){
     for(auto& vertex:vertices)vertex.normal[2]=1;
     draw();
     if(!v.draws.back().relight||v.draws.back().bakedShadow||!v.draws.back().zWrite)return 26;
+    // A named seam may have no baked vertex lighting at all. UE2
+    // bUnlit disables both lighting streams, not MaterialDesc::unlit.
     TagRoadOverlay(backend,900);
+    s.useStaticLighting=false;
     draw();
     if(!v.draws.back().relight||v.draws.back().zWrite||!v.draws.back().zTest)return 281;
     mat.unlit=true;
-    s.useStaticLighting=false;
     draw();
     if(v.draws.back().relight||v.draws.back().zWrite||!v.draws.back().zTest)return 282;
     s.useStaticLighting=true;
@@ -1376,6 +1378,50 @@ int main(){
     draw();
     if(v.draws.back().relight)return 29;
     mat.emissiveOverride=false;
+    // No material names or road tags. Repack the same three alpha bands
+    // in a square atlas. A static, unlit stream must still receive the
+    // sun, without changing Z or treating particles as ground.
+    {
+        uint32_t square[32*32];
+        for(unsigned i=0;i<1024;++i)square[i]=road[2*i];
+        image.mips[0][0]={square,sizeof(square),32,32};
+        if(!backend.UploadTexture2D(image)||v.memory.texture[900].roadOverlay)return 370;
+        const auto layout=s.streams;
+        s.streams.streamCount=1;
+        s.streams.streams[0].cacheId=417;
+        const auto alphaRef=mat.alphaRef;
+        mat.alphaRef=0;
+        for(bool lit:{true,false}){
+            s.useStaticLighting=lit;
+            draw();
+            if(!v.draws.back().relight||!v.draws.back().zWrite||v.draws.back().emissive)return 371;
+        }
+        s.streams.streams[0].cacheId=0;
+        draw();
+        if(v.draws.back().relight)return 372;
+        s.streams.streams[0].cacheId=417;
+        mat.twoSided=true;
+        draw();
+        if(v.draws.back().relight)return 373;
+        mat.twoSided=false;
+        for(auto& c:square)c=(c&0xff000000u)|0x808080u;
+        if(!backend.UploadTexture2D(image))return 374;
+        draw();
+        if(v.draws.back().relight)return 375;
+        for(auto fmt:{TexFormat::DXT3,TexFormat::DXT5}){
+            uint32_t bc[16][4]{};
+            for(unsigned i=4;i<16;++i){
+                if(fmt==TexFormat::DXT3)bc[i][0]=bc[i][1]=i<8?0x88888888u:0xffffffffu;
+                else bc[i][0]=i<8?128:255;
+                bc[i][2]=i<8?0x4208u:0x8300u;
+            }
+            if(!gradedDiffuse(fmt,&bc[0][0],16,16))return 376;
+            if(gradedDiffuse(fmt,&bc[0][0],15,16))return 377;
+        }
+        mat.alphaRef=alphaRef;
+        s.useStaticLighting=true;
+        s.streams=layout;
+    }
     for(unsigned ink:{0x030406u,0x050709u})for(int width:{32,64}){
         for(auto& pixel:road)pixel=(pixel&0x80000000u)|ink;
         image.mips[0][0]={road,sizeof(road),width,2048/width};

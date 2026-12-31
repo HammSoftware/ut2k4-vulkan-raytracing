@@ -28,7 +28,7 @@ param(
     [switch]$Grass,
     [switch]$PerformanceFG2,
     [ValidateSet('Full','Single','NoReflections','NoGI','Raster','MirrorOnly')][string]$PerformanceRays='Full',
-    [ValidateSet('Wide','Glow','Held','TV','Lighting','Noise','Preview','LabSign','Fireflies','Water','Showcase','Foundry','Sweep','Sparks','Basins','Tour','Detail','Pads','Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','LabMatch','Furniture','Interieur','Wohnwelt','Werkraum','ReleaseMenu','ReleaseLab','ReleaseMaps')][string]$SceneCheck,
+    [ValidateSet('Wide','Glow','Held','TV','Lighting','Noise','Preview','LabSign','Fireflies','Water','Showcase','Foundry','Sweep','Sparks','Basins','Tour','Detail','Pads','Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','LabMatch','Furniture','Interieur','Wohnwelt','Werkraum','Keller','ReleaseMenu','ReleaseLab','ReleaseMaps')][string]$SceneCheck,
     [switch]$DisplayFirst,
     [switch]$DetailReference,
     [switch]$DetailFG2,
@@ -67,7 +67,7 @@ if ($Grass -and (!$Performance -or $Turns -or $Interiors -or $Road)) {throw 'Use
 if ($PerformanceRays -ne 'Full' -and !$Performance) {throw 'Use -PerformanceRays with -Performance.'}
 if ($PerformanceFG2 -and !$Performance) {throw 'Use -PerformanceFG2 with -Performance.'}
 if ($Performance -and (!$StartupDriver -or $ImpactSeries -or $Shield -or $Materials)) {throw 'Use -Performance with -StartupDriver alone.'}
-if ($BenchmarkMenu -and ((!$Performance -and $SceneCheck -notin 'Tour','Detail','Pads','Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','LabMatch','Furniture','Interieur','Wohnwelt','Werkraum') -or [IO.Path]::GetFileName($BenchmarkMenu) -ne 'VulkanMenu.u')) {throw 'Use -BenchmarkMenu with -Performance or a Tour, Detail, Pads, Room, Court, Skin, Contact, Optics, Combat, Ammo, Seams, Rates, Sight, Joinery, Edges, LabMatch, Furniture, Interieur, Wohnwelt or Werkraum scene check and a matching VulkanMenu.u.'}
+if ($BenchmarkMenu -and ((!$Performance -and $SceneCheck -notin 'Tour','Detail','Pads','Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','LabMatch','Furniture','Interieur','Wohnwelt','Werkraum','Keller') -or [IO.Path]::GetFileName($BenchmarkMenu) -ne 'VulkanMenu.u')) {throw 'Use -BenchmarkMenu with -Performance or a Tour, Detail, Pads, Room, Court, Skin, Contact, Optics, Combat, Ammo, Seams, Rates, Sight, Joinery, Edges, LabMatch, Furniture, Interieur, Wohnwelt, Werkraum or Keller scene check and a matching VulkanMenu.u.'}
 if (($Shield -or $ImpactSeries -or $Materials) -and !$StartupDriver) {throw 'Specify -StartupDriver for these tests.'}
 if ($ImpactSeries -and ($Shield -or $Materials)) {throw 'Run the impact series separately.'}
 if ($Materials) {$Shield=$true}
@@ -689,7 +689,7 @@ function Test-Startup {
             $img=[System.Drawing.Image]::FromFile($shot.FullName)
             try {
                 if($SceneCheck -eq 'Wide' -and ($img.Width -ne @(1920,2560,3840,3840)[$i-1] -or $img.Height -ne 1080)) {throw "Incorrect dimensions $($img.Width)x$($img.Height)"}
-                if($SceneCheck -in 'Noise','LabSign','Basins','Detail','Pads','Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','LabMatch','Furniture','Interieur','Wohnwelt','Werkraum','ReleaseMaps','ReleaseLab','ReleaseMenu' -and ($img.Width -ne 1920 -or $img.Height -ne 1200)) {throw "Incorrect $SceneCheck capture dimensions $($img.Width)x$($img.Height)"}
+                if($SceneCheck -in 'Noise','LabSign','Basins','Detail','Pads','Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','LabMatch','Furniture','Interieur','Wohnwelt','Werkraum','Keller','ReleaseMaps','ReleaseLab','ReleaseMenu' -and ($img.Width -ne 1920 -or $img.Height -ne 1200)) {throw "Incorrect $SceneCheck capture dimensions $($img.Width)x$($img.Height)"}
             } finally {$img.Dispose()}
             if ($DetailReference) {Move-Item -LiteralPath $shot.FullName -Destination "$dest\$i.png"}
             else {Copy-Item -LiteralPath $shot.FullName -Destination "$dest\$i.png"}
@@ -863,6 +863,14 @@ function Test-Startup {
         }
         if ($SceneCheck -eq 'Foundry' -and ($i -ne 22 -or @($events -match 'FOUNDRY_TEST shot').Count -ne 22)) {
             throw 'Missing industrial map captures.'
+        }
+        if ($SceneCheck -eq 'Keller') {
+            $expected='Osthang','Schattengrenze','Eingang','Rechner','Monitore','Server','Kuehlung','Licht','Badtuer','Erker','Giebel','Ecke','Turnier','Neon','Futter'
+            $taken=@($events -match 'KELLER_TEST shot ' -replace '^.*KELLER_TEST shot (\S+) .*$','$1')
+            if ($i -ne $expected.Count -or ($taken -join ' ') -ne ($expected -join ' ') -or
+                !($events -match 'KELLER_TEST complete 15') -or $events -match 'KELLER_TEST FAILED|ScriptWarning: (MirrorPoses|Paydor) ') {
+                throw "Incomplete Keller checks in $dest"
+            }
         }
         if ($SceneCheck -eq 'Werkraum') {
             $expected='Eingang','Weiss','Flurtuer','Badtuer','Nord','Sued','Lampe','Kommode','Ecke','Regal','Spiele','Mecha','Kaiju','Rennsitz','Werkbank','Lupe','Buehne','Licht','Luecke','Zaun','Fassade','Boden','First','Dach'
@@ -1790,6 +1798,7 @@ try {
                         if ($SceneCheck -eq 'Furniture') { $scriptPath="$root\..\CTF-Paydor\Source\Alpha-2\Build\MobiliarTest\Classes\Paydor.uc" }
                         if ($SceneCheck -eq 'Interieur') { $scriptPath="$root\..\CTF-Paydor\Source\Alpha-2\Build\InterieurTest\Classes\Paydor.uc" }
                         if ($SceneCheck -eq 'Wohnwelt') { $scriptPath="$root\..\CTF-Paydor\Source\Alpha-2\Build\WohnweltTest\Classes\Paydor.uc" }
+                        if ($SceneCheck -eq 'Keller') { $scriptPath="$root\..\CTF-Paydor\Source\Alpha-2\Build\KellerTest\Classes\Paydor.uc" }
                         if ($SceneCheck -eq 'Werkraum') { $scriptPath="$root\..\CTF-Paydor\Source\Alpha-2\Build\WerkraumTest\Classes\Paydor.uc" }
                         if ($SceneCheck -eq 'Held') { $scriptPath="$PSScriptRoot\Smoke\Glow.uc" }
                         $code=Get-Content -Raw -Encoding ASCII -LiteralPath $scriptPath
@@ -1828,14 +1837,14 @@ try {
         Copy-Item -LiteralPath "$root\Benchmark\Map\DM-VulkanLab.ucl" -Destination $sys
     }
     if ($AlphaRoot) {
-        if ($SceneCheck -in 'Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','Furniture','Interieur','Wohnwelt','Werkraum' -or $Performance) {
+        if ($SceneCheck -in 'Room','Contact','Court','Skin','Optics','Combat','Ammo','Seams','Rates','Sight','Joinery','Edges','Furniture','Interieur','Wohnwelt','Werkraum','Keller' -or $Performance) {
             if (Test-Path -LiteralPath "$AlphaRoot\LanDudes.u") {
                 Copy-Item -LiteralPath "$AlphaRoot\LanDudes.u" -Destination $sys -Force
             }
             foreach ($package in 'PD6GeoBlick','PDWohnung','PDZaun') {
                 Copy-Item -LiteralPath "$AlphaRoot\$package.usx" -Destination "$scratch\StaticMeshes" -Force
             }
-            foreach ($package in 'PDWerkraum','PDWohnwelt','PDInterieur','PDMobiliar','PDSicht','PD6GeoPassage','PDAussen','PDAbend','PaydorSteg','PDAnstieg','PDWege','PD6GeoAlphaBoden','PD6GeoHorizont') {
+            foreach ($package in 'PDKeller','PDWerkraum','PDWohnwelt','PDInterieur','PDMobiliar','PDSicht','PD6GeoPassage','PDAussen','PDAbend','PaydorSteg','PDAnstieg','PDWege','PD6GeoAlphaBoden','PD6GeoHorizont') {
                 if (Test-Path -LiteralPath "$AlphaRoot\$package.usx") {
                     Copy-Item -LiteralPath "$AlphaRoot\$package.usx" -Destination "$scratch\StaticMeshes" -Force
                 }
@@ -1863,7 +1872,7 @@ try {
     else { $ini=$entry.Replace($ini,"RenderDevice="+$classes[$StartRenderer],1) }
     $packages='Core','Engine','UnrealGame','XGame','XInterface','GUI2K4','VulkanMenu','HammRoute'
     if ($SceneCheck -in 'LabMatch','ReleaseLab','ReleaseMaps') {$packages='Core','Engine','UnrealGame','XGame','XInterface','GUI2K4','XEffects','XWeapons','VulkanMenu','HammRoute'}
-    if ($SceneCheck -in 'TV','Furniture','Werkraum') {$packages='Core','Engine','UnrealGame','XGame','XInterface','GUI2K4','VulkanMenu','PaydorAlphaY','HammRoute'}
+    if ($SceneCheck -in 'TV','Furniture','Werkraum','Keller') {$packages='Core','Engine','UnrealGame','XGame','XInterface','GUI2K4','VulkanMenu','PaydorAlphaY','HammRoute'}
     $ini=$ini.Replace('[Editor.EditorEngine]',"[Editor.EditorEngine]"+[Environment]::NewLine+"EditPackages="+($packages -join ([Environment]::NewLine+"EditPackages=")))
     $original=$game.Replace('\','/')
     $extra='Maps/*.ut2','Textures/*.utx','Sounds/*.uax','Animations/*.ukx','StaticMeshes/*.usx','Music/*.umx','KarmaData/*.ka'|ForEach-Object {'Paths='+$original+'/'+$_}

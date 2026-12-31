@@ -274,6 +274,17 @@ void StockEmission(urgl::UrGLBackend& backend,const UMaterial* item,urgl::Materi
                     return;
                 }
             }
+            // This sheet is used exclusively by the basement screens,
+            // LED strips, fan inserts and the illuminated lettering.
+            if((type&MT_Texture)&&(*token|32)==L'n'&&!_wcsicmp(token,L"Nachtturnier")&&
+               ObjectClassOf(item)==&UTextureClass){
+                const auto* pkg=ReadOffset<void*>(item,kUObjectOuterOffset);
+                if(pkg&&!_wcsicmp(name(pkg),L"PDKeller")&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)){
+                    desc.emissiveOverride=true;
+                    desc.emissiveScale=1.f;
+                    return;
+                }
+            }
             // Only the active pixels and RGB inserts have these materials.
             // Neither the bezel, the black panel nor the case uses them.
             if((type&MT_Texture)&&
@@ -569,10 +580,14 @@ void StockMaterial(urgl::UrGLBackend& backend,UMaterial* material,urgl::Material
         if(desc.blendMode==urgl::BlendMode::AlphaBlend&&desc.mode==urgl::MaterialMode::Simple){
             const auto* item=material;
             for(unsigned i=0;item&&i<6;++i){
-                const bool slope=!_wcsicmp(name(item),L"Gefaelle");
-                if(slope||!_wcsicmp(name(item),L"Bodensaum")){
+                const auto* token=name(item);
+                const auto* expected=!_wcsicmp(token,L"Gefaelle")?L"PDAnstieg":
+                    !_wcsicmp(token,L"Bodensaum")?L"PDWege":
+                    !_wcsicmp(token,L"Asphaltsaum")?L"PDWerkraum":nullptr;
+                if(expected){
                     const auto* outer=ReadOffset<void*>(item,kUObjectOuterOffset);
-                    if(outer&&!_wcsicmp(name(outer),slope?L"PDAnstieg":L"PDWege")&&ObjectClassOf(item)==&UTextureClass)
+                    if(outer&&!_wcsicmp(name(outer),expected)&&!ReadOffset<void*>(outer,kUObjectOuterOffset)&&
+                       ObjectClassOf(item)==&UTextureClass)
                         urgl::TagRoadOverlay(backend,desc.stages[0].texCacheId);
                     break;
                 }

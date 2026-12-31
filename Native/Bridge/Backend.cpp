@@ -1609,6 +1609,33 @@ static bool contactMask(TexFormat format,const uint32_t* data,int w,int h){
     grades&=grades-1;
     return (grades&(grades-1))!=0;
 }
+// A terrain seam can be packed in a square atlas, in several strips or
+// rotated. Look for graded *diffuse* coverage, not an aspect ratio.
+// Only sample the validated top mip, once at upload. For BC2/3 decode
+// individual 4x4 blocks, never expand the full texture for this check.
+static bool gradedDiffuse(TexFormat format,const uint32_t* data,int w,int h){
+    if(w<16||h<16||(format!=TexFormat::RGBA8&&format!=TexFormat::DXT3&&format!=TexFormat::DXT5))return false;
+    unsigned coverage=0,ink=~0u;
+    for(int j=0;j<16;++j)for(int i=0;i<16;++i){
+        const int x=(2*i+1)*w/32,y=(2*j+1)*h/32;
+        uint32_t pixel;
+        if(format==TexFormat::RGBA8)pixel=data[y*w+x];
+        else{
+            const auto* block=data+4*((y/4)*((w+3)/4)+x/4);
+            uint32_t pixels[16];
+            texdecode::decodeBlock(format,reinterpret_cast<const uint8_t*>(block),pixels,4,4,4);
+            pixel=pixels[(y%4)*4+x%4];
+        }
+        const auto alpha=pixel>>24;
+        coverage|=alpha==0?1u:alpha==255?2u:alpha>=32&&alpha<224?4u:0u;
+        if(alpha>=32){
+            if(ink==~0u)ink=pixel&0xffffffu;
+            else if(ink!=(pixel&0xffffffu))coverage|=8u;
+        }
+        if(coverage==15)return true;
+    }
+    return false;
+}
 GLuint uploadTexture(UrGLBackend& backend,const TextureUploadDesc& desc,std::vector<uint32_t> pixels){
     if(!desc.cacheId)return 0;
     auto& v=view(backend);
@@ -1665,18 +1692,9 @@ GLuint uploadTexture(UrGLBackend& backend,const TextureUploadDesc& desc,std::vec
         [ink=pixels[0]&0xffffffu](uint32_t p){
             return (p&0xffffffu)==ink&&(ink==0x060403u||ink==0x030406u||ink==0x050709u||ink==0x090705u);
         });
-    // Road-to-grass transitions are wide colour atlases containing
-    // transparent margins, opaque paving and graded alpha in between.
-    // Check a small grid once on upload, then verify the surface at draw time.
-    block.groundFade=block.roadOverlay=false;
-    if(desc.format==TexFormat::RGBA8&&w>=2*h&&h>=32&&!block.opaque&&!block.bakedShadow){
-        unsigned coverage=0;
-        for(int y=0;y<16;++y)for(int x=0;x<16;++x){
-            const auto alpha=pixels[((2*y+1)*h/32)*w+(2*x+1)*w/32]>>24;
-            coverage|=alpha==0?1u:alpha==255?2u:alpha>=32&&alpha<224?4u:0u;
-        }
-        block.groundFade=coverage==7;
-    }
+    block.roadOverlay=false;
+    block.groundFade=!block.opaque&&!block.bakedShadow&&!block.contactMask&&!desc.isCubemap&&
+        gradedDiffuse(bc?desc.format:TexFormat::RGBA8,(bc?blocks:pixels).data(),int(extent.width),int(extent.height));
     // Keep a bounded diffuse copy for live world-space reflections.
     // Atlas space is consumed lazily, never by a menu or lightmap upload.
     if(retain){
@@ -3443,19 +3461,26 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
         if(d.blend==unsigned(BlendMode::AlphaBlend)&&!d.ui){
             const auto bitmap=v.memory.texture.find(d.texture);
             d.bakedShadow=bitmap!=v.memory.texture.end()&&bitmap->second.bakedShadow;
-            // These are static, upward-facing diffuse overlays. Preserve
-            // glass, flags, emitters and ordinary translucent surfaces.
+            // bUnlit on a static mesh switches off both UE lighting streams.
+            // It need not mean the diffuse transition emits light. Only
+            // accept simple, upward-facing ground layers on fixed streams,
+            // or confirmed road materials even if a mip lacks the full ramp.
+            const bool road=bitmap!=v.memory.texture.end()&&bitmap->second.roadOverlay;
+            const bool fixed=s.useStaticLighting||(!s.useDynamicLighting&&s.streams.streamCount&&
+                s.streams.streams[0].cacheId&&!m.twoSided&&m.alphaRef==0);
             groundFade=mode==utvk::Draw::LightmapBlend||
-                (bitmap!=v.memory.texture.end()&&bitmap->second.groundFade&&
-                m.mode==MaterialMode::Simple&&m.alphaTest&&!m.hasColorMod&&d.zWrite&&
-                !d.environment&&!d.layers&&!d.lightmap&&s.useStaticLighting&&
-                std::all_of(batchVertices,batchVertices+d.count,[](const auto& vert){
-                    return vert.worldNormal[2]>=120;
-                }));
+                (bitmap!=v.memory.texture.end()&&m.mode==MaterialMode::Simple&&
+                 !d.environment&&!d.layers&&!d.lightmap&&!m.hasColorMod&&!m.softParticle&&
+                 !d.bakedShadow&&!bitmap->second.contactMask&&bitmap->second.glass==Block::None&&
+                 bitmap->second.emission==utvk::Emission::None&&
+                 (road||(fixed&&bitmap->second.groundFade&&m.alphaTest&&d.zWrite&&
+                    std::all_of(batchVertices,batchVertices+d.count,[](const auto& vert){
+                        return vert.worldNormal[2]>=120;
+                    }))));
             // PDAnstieg.Gefaelle is a thin decal, up to 2 UU above the road.
             // Keep the receiver's depth for RT normals even at alpha 1/255.
             // Evaluate lighting eligibility above with UE's original state.
-            if(bitmap!=v.memory.texture.end()&&(bitmap->second.roadOverlay||d.bakedShadow)&&
+            if((road||d.bakedShadow)&&
                d.zTest&&m.mode==MaterialMode::Simple&&!d.environment&&!d.layers&&!d.lightmap)
                 d.zWrite=false;
             // Even a filtered alpha just above zero passes the UE2 cutout.

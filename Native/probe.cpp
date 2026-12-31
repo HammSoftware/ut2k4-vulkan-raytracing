@@ -815,6 +815,51 @@ int distanceProbe(){
     // lamp last, behind enough near lights to overflow the former list.
     Draw wall{scene.worldToClip,scene.worldToClip,0,6};
     wall.relight=true;
+    // Two receiver passes with identical albedo. A soft pavement strip
+    // 1 UU above the ground must preserve a shadow that crosses it.
+    // Only the ray scene sees the blocker, not the raster camera.
+    {
+        Vertex paving[12];
+        unsigned i=0;
+        for(int q:{0,1,2,2,1,3}){
+            scene.transient.push_back({q&1?18000.f:8000.f,q&2?7000.f:-11000.f,4800.f});
+            paving[i]=paving[i+6]=v[i];
+            paving[i+6].z-=1.f;
+            // Both the diffuse and default lightmap slots sample our
+            // half-grey atlas. Undo the latter for the unlit control.
+            paving[i+6].lightScale=2.f;
+            paving[i+6].color=q&2?0xffffffffu:0x00ffffffu;
+            ++i;
+        }
+        Draw passes[]={wall,wall};
+        passes[1].first=6;passes[1].blend=2;passes[1].zWrite=false;
+        auto read=[&](unsigned count){
+            r.frame(paving,12,passes,count,false,nullptr,0,&scene);
+            r.readback(pixels.data(),uint32_t(pixels.size()));
+        };
+        read(1);
+        const auto plain=pixels;
+        read(2);
+        unsigned lit=0,shadow=0;
+        for(unsigned y=height/4;y<3*height/4;++y)for(unsigned x=width/4;x<3*width/4;++x){
+            const auto p=y*width+x;
+            const int red=plain[p]&255;
+            if(red<60)++shadow;
+            if(red>115)++lit;
+            // A small height offset can move the actual boundary by a pixel.
+            if(std::abs(red-int(plain[p-1]&255))>5||std::abs(red-int(plain[p+1]&255))>5)continue;
+            if(std::abs(red-int(pixels[p]&255))>3)return 174;
+        }
+        // Confirm that the alpha ramp really contributed to the shadowed pixels.
+        passes[1].relight=false;
+        read(2);
+        unsigned washedOut=0;
+        for(size_t p=0;p<pixels.size();++p)
+            washedOut+=(plain[p]&255)<60&&(pixels[p]&255)>(plain[p]&255)+20;
+        printf("Distance: blended pavement, %u lit, %u in shadow, %u washed out in unlit control\n",lit,shadow,washedOut);
+        if(lit<1000||shadow<1000||washedOut<1000)return 175;
+        scene.transient.clear();
+    }
     for(unsigned population:{1u,331u,RayMaterials::maxLights}){
         scene.surfaces.lights.assign(population-1,{{0,0,0},16,{1,0,0},1.f});
         scene.surfaces.lights.push_back({{7383,-2147,5233},600,{0,0,1},.45f});
