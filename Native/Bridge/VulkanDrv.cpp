@@ -285,11 +285,12 @@ void StockEmission(urgl::UrGLBackend& backend,const UMaterial* item,urgl::Materi
                     return;
                 }
             }
-            // Only the active pixels and RGB inserts have these materials.
-            // Neither the bezel, the black panel nor the case uses them.
+            // The input set is authored as an unlit mesh with baked keycap
+            // shading. Keep its active RGB atlas free of RT shadows too.
+            // Losing power swaps it to SpielsetAus, outside this list.
             if((type&MT_Texture)&&
                (((*token|32)==L'n'&&(!_wcsicmp(token,L"NulfStart")||!_wcsicmp(token,L"NulfLive")))||
-                ((*token|32)==L't'&&!_wcsicmp(token,L"TowerRGB")))&&
+                ((*token|32)==L't'&&(!_wcsicmp(token,L"TowerRGB")||!_wcsicmp(token,L"Tastenlicht"))))&&
                ObjectClassOf(item)==&UTextureClass){
                 const auto* package=ReadOffset<void*>(item,kUObjectOuterOffset);
                 if(package&&!_wcsicmp(name(package),L"PDAussen")&&!ReadOffset<void*>(package,kUObjectOuterOffset)){
