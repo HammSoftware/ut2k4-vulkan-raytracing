@@ -52,6 +52,16 @@ The opaque gold face of the Shield Pack uses its projected, animated gradient to
 
 The bridge applies the requested colour clear and carries linear distance fog with each world draw. It recognizes the hot lake, flows and sky materials by their original names in `SC_Volcano_T`. Vertex alpha selects between the lake's two animated coordinate sets. Rock trims use the authored emission mask. Opaque hot draws tag the scene alpha for the optional [glow filter](Lighting/glow.glsl). Its two pipeline variants share the same ray scene. No level or texture package needs modification.
 
+## Static mesh detail
+
+[LevelMeshes.inl](Native/Bridge/LevelMeshes.inl) can generate two smaller triangle lists for opaque USX sections during ray-scene import. The targets are 48% and 15% of the original triangle count. A section may retain more detail or have no reduced level. Open boundaries, split seams, the local surface error estimate and winding checks take priority. Every corner still references the original index stream. The acceleration structures and game collision keep the full geometry.
+
+[Backend.cpp](Native/Bridge/Backend.cpp) checks the submitted triangle positions against the imported section before using its index lists. The projected error estimate uses the closest depth of the section bounds, projection scale and viewport dimensions. The two thresholds are 1.10 and 1.45 pixels, with 14% hysteresis when moving closer. The original mesh takes precedence within 256 depth units and at horizontal projection scales of 2 or higher. Each reduced buffer is created on first use and charged against the prepared batch budget. Under memory pressure a finer level can be used instead.
+
+With `UTVK_PROFILE=1`, the static overlap line reports the counts for L1 and L2, triangles saved relative to the submitted draw, and the horizontal projection scale. Compare fixed views before, during and after zoom. A decrease in submitted triangles need not reduce CPU frame time. UE2 visibility and draw submission happen earlier.
+
+The [geometry checks](Native/Bridge/StreamTests/bsp.cpp) cover boundaries, seams and mirrored winding. The [selection checks](Native/Bridge/StreamTests/canvas.cpp) exercise both levels, hysteresis, scope zoom, memory pressure and the separate live-ray path.
+
 ## Texture filtering
 
 [The texture decoder](Native/Bridge/Decode.inl) keeps the consecutive mip levels supplied by UE2 for 2D textures. [Vulkan uploads](Native/Textures.inl) transfer the chain in one copy per texture. World surfaces use trilinear filtering with up to 4× anisotropy where supported. The mip bias follows the ratio between render and output resolution. Canvas glyphs and impact projectors sample the top level to retain fine strokes. The renderer leaves single-level textures, render targets and packed cubemap faces at their original resolution.

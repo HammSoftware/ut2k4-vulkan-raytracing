@@ -212,82 +212,168 @@ inline Mesh geometry(const LevelPackage& p,const Entry& entry,MaterialColors& co
     return m;
 }
 
-// Build a small index-only LOD during package import. Lock all open
-// edges (including material and UV seams). Each vertex moves at most
-// once. The full section stays in the level BLAS and collision is untouched.
+// Simplify the opaque raster surface at load time. All indices keep pointing
+// to original corners so we can reproduce the actual skin and vertex lighting
+// of a matching draw, including instances with negative scale.
 inline void distantSection(RayMaterials::Section& part,const RayVertex* p,
-                           const uint16_t* source,bool flipped){
+                           const uint16_t* source,bool flipped,const UV* uv=nullptr){
+    part.lod={};
     const unsigned n=part.count;
-    if(n<240||n>65535)return;
-    auto corner=[&](unsigned i){return flipped&&i%3?i/3*3+3-i%3:i;};
-    auto id=[&](unsigned i){return source[corner(i)];};
+    if(n<240||n>65535||n%3)return;
+    auto id=[&](unsigned i){return source[flipped&&i%3?i/3*3+3-i%3:i];};
     auto next=[](unsigned i){return i%3==2?i-2:i+1;};
-    auto length2=[&](unsigned i,unsigned j){
+    auto dist2=[&](unsigned i,unsigned j){
         float x=p[i].x-p[j].x,y=p[i].y-p[j].y,z=p[i].z-p[j].z;
         return x*x+y*y+z*z;
     };
+    float lo[3]={p->x,p->y,p->z},hi[3]={p->x,p->y,p->z};
     bool small=false;
-    for(unsigned i=0;i<n;++i)if(length2(i,next(i))<=2.25f){small=true;break;}
+    for(unsigned i=0;i<n;++i){
+        small|=dist2(i,next(i))<=64.f;
+        float pos[]={p[i].x,p[i].y,p[i].z};
+        for(unsigned k=0;k<3;++k){lo[k]=std::min(lo[k],pos[k]);hi[k]=std::max(hi[k],pos[k]);}
+    }
     if(!small)return;
-    struct Node {uint16_t dest=65535;bool boundary=false,locked=false;};
+    for(unsigned k=0;k<3;++k){
+        part.centre[k]=(lo[k]+hi[k])*.5f;
+        part.extent[k]=(hi[k]-lo[k])*.5f;
+    }
+
+    // Open edges, split UV/normal seams and non-manifold edges never move.
+    // Key by source index, never just position. Preserve both edge directions.
+    struct Node {
+        unsigned head=~0u,degree=0;
+        uint16_t dest=65535;
+        bool boundary=false,locked=false;
+        float error=0;
+    };
     std::vector<Node> nodes(1u+*std::max_element(source,source+n));
-    std::vector<uint32_t> edges;
+    std::vector<uint64_t> edges;
+    std::vector<uint16_t> active(n);
     edges.reserve(n);
     for(unsigned i=0;i<n;++i){
-        uint32_t a=id(i),b=id(next(i));
-        edges.push_back((std::min(a,b)<<16)|std::max(a,b));
+        active[i]=uint16_t(i);
+        uint64_t a=id(i),b=id(next(i));
+        edges.push_back((std::min(a,b)<<17)|(std::max(a,b)<<1)|(a>b));
     }
     std::sort(edges.begin(),edges.end());
     for(unsigned i=0,j;i<n;i=j){
-        for(j=i+1;j<n&&edges[i]==edges[j];++j){}
-        if(j!=i+2)nodes[edges[i]>>16].boundary=nodes[edges[i]&65535u].boundary=true;
+        for(j=i+1;j<n&&(edges[i]>>1)==(edges[j]>>1);++j){}
+        if(j!=i+2||edges[i]==edges[i+1])
+            nodes[edges[i]>>17].boundary=nodes[(edges[i]>>1)&65535u].boundary=true;
     }
-    float error2=0;
-    for(unsigned i=0;i<n;++i){
-        auto j=next(i);
-        auto& a=nodes[id(i)];auto& b=nodes[id(j)];
-        // The destination can be a boundary vertex. Keep it fixed, never
-        // contract a seam or an open edge, and use each vertex only once.
-        if(a.boundary||a.locked||b.locked||id(i)==id(j))continue;
-        const auto d=length2(i,j);
-        if(!(d>0&&d<=2.25f))continue;
-        a.dest=uint16_t(j);
-        a.locked=b.locked=true;
-        error2=std::max(error2,d);
-    }
-    if(!error2)return;
     auto normal=[&](unsigned a,unsigned b,unsigned c){
         const auto x=p[b].x-p[a].x,y=p[b].y-p[a].y,z=p[b].z-p[a].z;
         const auto u=p[c].x-p[a].x,v=p[c].y-p[a].y,w=p[c].z-p[a].z;
         return Point{y*w-z*v,z*u-x*w,x*v-y*u};
     };
-    auto remap=[&](unsigned i){
-        auto dest=nodes[id(i)].dest;
-        return dest==65535?uint16_t(i):dest;
+    auto area=[&](unsigned a,unsigned b,unsigned c){
+        const auto& x=uv[id(a)];const auto& y=uv[id(b)];const auto& z=uv[id(c)];
+        return (y.u-x.u)*(z.v-x.v)-(y.v-x.v)*(z.u-x.u);
     };
-    std::vector<uint16_t> reduced;
-    reduced.reserve(n);
-    float lo[3]={p->x,p->y,p->z},hi[3]={p->x,p->y,p->z};
-    for(unsigned i=0;i<n;i+=3){
-        auto a=remap(i),b=remap(i+1),c=remap(i+2);
-        for(unsigned j=i;j<i+3;++j){
-            float pos[]={p[j].x,p[j].y,p[j].z};
-            for(unsigned k=0;k<3;++k){lo[k]=std::min(lo[k],pos[k]);hi[k]=std::max(hi[k],pos[k]);}
+    std::vector<unsigned> link(n);
+    auto node=[&](unsigned i)->Node&{return nodes[id(active[i])];};
+    // Measure displacement normal to the incident planes. Short tangential
+    // moves on a rounded cushion can cost much less than moving a sharp
+    // corner by the same amount. Cap the tangential travel as well.
+    auto deviation=[&](unsigned from,unsigned to,float d2){
+        float worst=.0625f*d2;
+        const auto& a=p[active[from]];const auto& b=p[active[to]];
+        for(auto i=node(from).head;i!=~0u;i=link[i]){
+            auto f=normal(active[i],active[next(i)],active[next(next(i))]);
+            float h=f.x*(b.x-a.x)+f.y*(b.y-a.y)+f.z*(b.z-a.z);
+            float len2=f.x*f.x+f.y*f.y+f.z*f.z;
+            if(len2>0)worst=std::max(worst,h*h/len2);
         }
-        if(id(a)==id(b)||id(a)==id(c)||id(b)==id(c))continue;
-        if(a!=i||b!=i+1||c!=i+2){
-            const auto o=normal(i,i+1,i+2),r=normal(a,b,c);
-            if(!(o.x*r.x+o.y*r.y+o.z*r.z>0))return;
+        return std::sqrt(worst);
+    };
+    // Keep the topology of each one-ring. Exactly the two incident faces
+    // should disappear, with no pinched neighbours or flipped triangles.
+    auto safe=[&](unsigned from,unsigned to){
+        unsigned common=0,removed=0;
+        for(auto i=node(from).head;i!=~0u;i=link[i]){
+            auto b=next(i),c=next(b);
+            for(auto j=node(to).head;j!=~0u;j=link[j]){
+                auto r=next(j);
+                if(id(active[b])==id(active[r])||id(active[b])==id(active[next(r)])){
+                    if(++common>2)return false;
+                    break;
+                }
+            }
+            if(id(active[b])==id(active[to])||id(active[c])==id(active[to])){
+                ++removed;continue;
+            }
+            auto a=active[i],t=active[to],u=active[b],v=active[c];
+            const auto o=normal(a,u,v),r=normal(t,u,v);
+            // Reject near-collinear slivers too. A nominally flat triangle
+            // can otherwise pass a strict sign test by roundoff alone.
+            if(!(o.x*r.x+o.y*r.y+o.z*r.z>.05f*(o.x*o.x+o.y*o.y+o.z*o.z)))return false;
+            if(uv){
+                float old=area(a,u,v);
+                if(old!=0&&!(old*area(t,u,v)>.05f*old*old))return false;
+            }
         }
-        reduced.insert(reduced.end(),{a,b,c});
+        return common==2&&removed==2;
+    };
+    float error=0;
+    for(unsigned level=0;level<2;++level){
+        // Count is a target. Stop early if the displacement bound, topology
+        // or seams preclude a safe collapse. The bound includes all passes.
+        const float limit=level?2.f:.96f;
+        const unsigned target=n*(level?15:48)/100;
+        for(unsigned pass=0;pass<8&&active.size()>target;++pass){
+            for(auto& a:nodes){a.head=~0u;a.degree=0;a.locked=false;a.dest=65535;}
+            for(unsigned i=0;i<active.size();++i){
+                auto& a=node(i);
+                link[i]=a.head;a.head=i;++a.degree;
+            }
+            unsigned removed=0;
+            for(unsigned k=0;k<active.size()&&active.size()-removed>target;++k){
+                auto& a=node(k);
+                if(a.boundary||a.locked||a.degree<3||a.degree>32)continue;
+                float best=limit;
+                unsigned dest=~0u;
+                for(auto i=a.head;i!=~0u;i=link[i]){
+                    unsigned j=next(i);
+                    auto& b=node(j);
+                    if(&a==&b||b.locked||b.degree>32||(a.degree==3&&b.degree==3&&!b.boundary))continue;
+                    float d2=dist2(active[i],active[j]);
+                    if(!(d2>0&&d2<=16.f*limit*limit))continue;
+                    float d=deviation(i,j,d2)+a.error;
+                    if(d<=best&&safe(k,j)){best=d;dest=j;}
+                }
+                if(dest==~0u){a.locked=true;continue;}
+                a.dest=active[dest];a.locked=true;
+                auto& b=node(dest);
+                b.error=std::max(b.error,best);
+                error=std::max(error,best);
+                // No other collapse in this pass can alter an affected face.
+                for(auto i=a.head;i!=~0u;i=link[i]){
+                    node(next(i)).locked=true;
+                    node(next(next(i))).locked=true;
+                }
+                removed+=6;
+            }
+            if(!removed)break;
+            unsigned out=0;
+            for(unsigned i=0;i<active.size();i+=3){
+                uint16_t tri[3];
+                for(unsigned j=0;j<3;++j){
+                    auto d=node(i+j).dest;
+                    tri[j]=d==65535?active[i+j]:d;
+                }
+                if(id(tri[0])==id(tri[1])||id(tri[1])==id(tri[2])||id(tri[2])==id(tri[0]))continue;
+                for(auto t:tri)active[out++]=t;
+            }
+            if(!out||out+removed!=active.size())return;
+            active.resize(out);
+        }
+        const auto prior=level&&!part.lod[0].corners.empty()?part.lod[0].corners.size():n;
+        if(active.size()*100<=prior*95){
+            part.lod[level].corners=active;
+            part.lod[level].error=error+.016f;
+        }
     }
-    if(reduced.empty()||reduced.size()>n*95/100)return;
-    for(unsigned k=0;k<3;++k){
-        part.centre[k]=(lo[k]+hi[k])*.5f;
-        part.extent[k]=(hi[k]-lo[k])*.5f;
-    }
-    part.error=std::sqrt(error2)+.016f;
-    part.distant=std::move(reduced);
 }
 
 // Instance colours are BGRA. Use a gentle per-channel tint. Fully black
@@ -341,7 +427,7 @@ inline bool card(const Coverage& mask,CardPoint a,CardPoint b,CardPoint c,unsign
 inline void append(const LevelPackage& map,const Placement& a,const Mesh& mesh,
                    std::vector<RayVertex>& out,std::size_t limit,MaterialColors& colors,
                    std::size_t& splits,RayMaterials* mirrorSurface=nullptr,RayMaterials* wall=nullptr,
-                   RayMaterials* sections=nullptr) {
+                   RayMaterials* sections=nullptr,bool rasterOnly=false) {
     // UE2 applies PrePivot in local space before non-uniform scaling and rotation.
     float sp=std::sin(a.pitch),cp=std::cos(a.pitch),sy=std::sin(a.yaw),cy=std::cos(a.yaw);
     float sr=std::sin(a.roll),cr=std::cos(a.roll);
@@ -413,9 +499,14 @@ inline void append(const LevelPackage& map,const Placement& a,const Mesh& mesh,
         if(sections&&!cutout&&!sec.strip&&n>=32&&n==sec.triangles&&
            out.size()<=MaterialColors::uvLimit&&
            out.size()-first==n*3&&sections->sections.size()<8192){
-            sections->sections.push_back({uint32_t(first),uint32_t(n*3),{}});
-            sections->sectionEnd=uint32_t(out.size());
-            distantSection(sections->sections.back(),out.data()+first,mesh.indices.data()+sec.start,mirror);
+            RayMaterials::Section part{uint32_t(first),uint32_t(n*3),{}};
+            part.rasterOnly=rasterOnly;
+            distantSection(part,out.data()+first,mesh.indices.data()+sec.start,mirror,
+                           mesh.uv.size()==mesh.positions.size()?mesh.uv.data():nullptr);
+            if(!rasterOnly||!part.lod[0].corners.empty()||!part.lod[1].corners.empty()){
+                sections->sections.push_back(std::move(part));
+                if(!rasterOnly)sections->sectionEnd=uint32_t(out.size());
+            }
         }
     }
 }
@@ -538,16 +629,40 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
                     // opal lamps and the chandelier above their light sources.
                     const bool chandelier=ignored=="PDWohnwelt"&&package.objectName(id)=="Eichenkrone";
                     const bool studio=ignored=="PDWerkraum"&&package.objectName(id)=="Atelierlicht";
-                    if(surfaces&&!actor.castsShadow&&(studio||chandelier||(ignored=="PDInterieur"&&
-                       (package.objectName(id)=="Wohnleuchte"||package.objectName(id)=="Schlafleuchte")))){
-                        const float drop=chandelier?40.5f:30.65f;
-                        for(std::size_t j=0;j<surfaces->lights.size();++j){
-                            const auto& l=surfaces->lights[j];
-                            if(l.radius>0.f&&std::abs(l.position[0]-actor.location.x)<1.f&&
-                               std::abs(l.position[1]-actor.location.y)<1.f&&
-                               std::abs(l.position[2]+drop-actor.location.z)<1.f){
-                                surfaces->flameLights.resize(surfaces->lights.size());
-                                surfaces->flameLights[j]=1;
+                    if(surfaces&&!actor.castsShadow){
+                        // Multiple luminaires can share a draw. Match only a light
+                        // at the actual bulb offset, never every light in a room.
+                        auto bulb=[&](float x,float y,float drop){
+                            for(std::size_t j=0;j<surfaces->lights.size();++j){
+                                const auto& l=surfaces->lights[j];
+                                if(l.radius>0.f&&std::abs(l.position[0]-actor.location.x-x)<1.f&&
+                                   std::abs(l.position[1]-actor.location.y-y)<1.f&&
+                                   std::abs(l.position[2]+drop-actor.location.z)<1.f){
+                                    surfaces->flameLights.resize(surfaces->lights.size());
+                                    surfaces->flameLights[j]=1;
+                                }
+                            }
+                        };
+                        const auto& fixture=package.objectName(id);
+                        if(studio||chandelier||(ignored=="PDInterieur"&&
+                           (fixture=="Wohnleuchte"||fixture=="Schlafleuchte"))){
+                            bulb(0,0,chandelier?40.5f:30.65f);
+                        }else if(ignored=="PDKontor"){
+                            if(fixture=="Dielenkrone")bulb(0,0,17);
+                            else if(fixture=="Kontorschirm")bulb(0,0,19);
+                            else if(fixture=="BadMFassung"){
+                                bulb(13,10,14);
+                                bulb(-63,-32,27);
+                            }
+                        }else if(ignored=="PDLinden"){
+                            if(fixture=="SchlafSKrone")bulb(0,0,34);
+                            else if(fixture=="Salonleuchte")bulb(0,0,26);
+                            else if(fixture=="Messingring"){
+                                bulb(0,0,25);
+                                bulb(-3,-242,27);
+                            }else if(fixture=="KochpendelM"){
+                                bulb(18,-95,17);
+                                bulb(-20,144,40);
                             }
                         }
                     }
@@ -560,14 +675,13 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
                     auto* wall=textured||(plaster&&start==surfaces->coords.size()&&mesh.indices.size()<=8192)?
                         surfaces:nullptr;
                     meshes::append(map,actor,mesh,out,maxVertices,colors,splits,mirror?surfaces:nullptr,wall,
-                                   bathroom&&!plaster?surfaces:nullptr);
+                                   !plaster&&!actor.mover?surfaces:nullptr,!bathroom);
                     if(plaster&&wall&&wall->coords.size()!=out.size())wall->coords.resize(start);
                 }
             } catch(const std::exception&) {}
         }
     };
     auto directory=map.path.parent_path().parent_path()/"StaticMeshes";
-    std::uintmax_t remaining=384u<<20;
     unsigned packages=0;
     auto load=[&](const std::string& name,const Instances& instances,bool house=false){
         if(name.empty()) { process(map,instances); return; }
@@ -575,9 +689,10 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
         try {
             auto file=directory/(name+".usx");
             if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(file))) return;
-            auto bytes=std::filesystem::file_size(file);
-            if(bytes>remaining || bytes>(64u<<20)) return;
-            remaining-=bytes;
+            // LevelPackage bounds and maps one file at a time. Counting embedded
+            // textures against a cumulative file budget silently dropped later
+            // shadow casters when they left the raster view. Limit the actual
+            // scene by maxVertices and the number of opened packages instead.
             process(LevelPackage(file),instances,house);
         } catch(const std::exception&) {} // Optional/missing package, keep BSP and other meshes.
     };

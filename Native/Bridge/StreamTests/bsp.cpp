@@ -9,6 +9,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <map>
 using namespace utvk::level;
 
 #ifdef UTVK_MAP_PACKAGES
@@ -297,13 +298,59 @@ static void checkBathroom(const LevelPackage& map,MaterialColors& palette,
     }
     if(room)assert(wall>=2&&metal);
     if(details)assert(trim);
-    auto bsp=vertices.size();
-    if(std::filesystem::is_regular_file(root/"StaticMeshes"/"PaydorHof.usx")){
+    const auto bsp=vertices.size();
+    const auto meshes=root/"StaticMeshes";
+    bool wardrobe=false,hall=false,shower=false,west=false,board=false;
+    bool eastLeft=false,eastRight=false;
+    for(std::size_t i=0;i<map.exports.size();++i){
+        const auto& name=map.objectName(int(i+1));
+        wardrobe|=name=="PDSchrankspiegel1";
+        hall|=name=="PDFlurspiegelglas";
+        shower|=name=="PDBadSGlas";
+        west|=name=="PDLindenSpiegelglas";
+        eastLeft|=name=="PDSchlafSGlas1";
+        eastRight|=name=="PDSchlafSGlas2";
+        board|=name=="PDBridgeBoard";
+    }
+    assert(eastLeft==eastRight);
+    const bool panels=std::filesystem::is_regular_file(meshes/"PaydorHof.usx");
+    const bool checkBoard=board&&std::filesystem::is_regular_file(meshes/"PaydorTransit.usx");
+    if(panels||checkBoard)
         appendStaticMeshes(map,vertices,6'000'000,palette,&data);
-        bool wardrobe=false;
-        for(std::size_t i=0;i<map.exports.size();++i)
-            if(map.objectName(int(i+1))=="PDSchrankspiegel1")wardrobe=true;
-        assert(data.mirrors.size()==(wardrobe?5:2)&&data.coords.size()>=bsp&&data.coords.size()-bsp<=8192);
+    if(checkBoard){
+        // PaydorTransit sorts after the large furniture packages. Their
+        // embedded textures used to exhaust the import budget before this
+        // opaque sign could enter the static ray scene.
+        const auto count=std::count_if(vertices.begin()+bsp,vertices.end(),[](const auto& v){
+            return std::abs(std::abs(v.x+3528.24f)-5.f)<.02f &&
+                   std::abs(std::abs(v.y-2791.36f)-140.f)<.02f &&
+                   std::abs(std::abs(v.z-315.2f)-35.f)<.02f;
+        });
+        printf("PDBridgeBoard: %zu/36 static vertices\n",std::size_t(count));
+        assert(count==36);
+    }
+    if(panels){
+        assert(data.mirrors.size()==2u+3u*wardrobe+hall+shower+west+2u*eastLeft);
+        assert(data.coords.size()>=bsp&&data.coords.size()-bsp<=8192);
+        // The wardrobe inserts, the hall and the two bathrooms use
+        // PaydorHof.BadSpiegel. Export order can change between map builds.
+        auto checkPanel=[&](float x,float y,float width,float bottom,float top,float nx=-1.f){
+            const auto& all=data.mirrors;
+            assert(std::count_if(all.begin(),all.end(),[&](const auto& m){
+                return m.finish==utvk::RayMirror::Silver&&m.normal[0]*nx>.9999f&&
+                       std::abs(m.normal[1])<.0001f&&m.normal[2]==0&&std::abs(m.d+nx*x)<.01f&&
+                       std::abs(m.lo[0]-x)<.01f&&std::abs(m.hi[0]-x)<.01f&&
+                       std::abs(m.lo[1]-y)<.01f&&std::abs(m.hi[1]-m.lo[1]-width)<.01f&&
+                       std::abs(m.lo[2]-bottom)<.01f&&std::abs(m.hi[2]-top)<.01f;
+            })==1);
+        };
+        if(hall)checkPanel(2573.20f,-1031.78f,114.f,230.5f,296.5f);
+        if(shower)checkPanel(2571.33f,-878.53f,57.6f,387.83f,445.43f);
+        if(west)checkPanel(2194.16f,-630.24f,60.f,387.19f,441.19f,1.f);
+        if(eastLeft){
+            checkPanel(2608.05f,-898.02f,49.f,343.30f,446.30f,1.f);
+            checkPanel(2608.05f,-839.46f,49.f,343.30f,446.30f,1.f);
+        }
         if(wardrobe){
             if(std::filesystem::is_regular_file(root/"StaticMeshes"/"PDInterieur.usx")){
                 int shades=0;
@@ -314,14 +361,8 @@ static void checkBathroom(const LevelPackage& map,MaterialColors& palette,
                 }
                 assert(shades==2);
             }
-            for(int i=0;i<3;++i){
-                const auto& door=data.mirrors[i+2];
-                assert(door.finish==utvk::RayMirror::Silver&&door.normal[0]<-.9999f);
-                assert(std::abs(door.d-2826.46f)<.01f);
-                assert(std::abs(door.lo[1]+1489.72f-i*58.56f)<.01f);
-                assert(std::abs(door.hi[1]-door.lo[1]-49.f)<.01f);
-                assert(std::abs(door.lo[2]-507.26f)<.01f&&std::abs(door.hi[2]-610.26f)<.01f);
-            }
+            for(int i=0;i<3;++i)
+                checkPanel(2826.46f,-1489.72f+i*58.56f,49.f,507.26f,610.26f);
         }
         if(details&&std::filesystem::is_regular_file(root/"StaticMeshes"/"PaydorHaus.usx")){
             // This plaster triangle adjoins the window. Returning the raw
@@ -344,9 +385,9 @@ static void checkBathroom(const LevelPackage& map,MaterialColors& palette,
         assert(std::abs(m.d+2208.68f)<.01f&&m.lo[0]==m.hi[0]);
         assert(std::abs(m.lo[1]+562.45f)<.01f&&std::abs(m.hi[1]+468.6f)<.01f);
         assert(std::abs(m.lo[2]-225.18f)<.01f&&std::abs(m.hi[2]-290.06f)<.01f);
-        vertices.resize(bsp);
-        data.coords.resize(bsp);
     }
+    vertices.resize(bsp);
+    data.coords.resize(bsp);
     printf("BadSpiegel: %u plaster, %u metal, %u trim triangles, %zu texels\n",
            wall,metal,trim,data.texels.size());
 }
@@ -648,25 +689,85 @@ static void checkDistantSections(){
         }
         utvk::RayMaterials::Section part{0,uint32_t(vertices.size()),{}};
         meshes::distantSection(part,vertices.data(),indices.data(),flip);
-        assert(part.distant.size()==120&&part.error>.35f&&part.error<.38f);
+        const auto& first=part.lod[0];
+        assert(first.corners.size()==120&&first.error>.10f&&first.error<.11f);
+        assert(part.lod[1].corners.empty());
         for(unsigned fan=0;fan<20;++fan){
             float area=0;
             for(unsigned i=fan*6;i<fan*6+6;i+=3){
                 auto point=[&](unsigned j){
-                    const auto k=part.distant[j];
+                    const auto k=first.corners[j];
                     assert(k/12==fan&&k%3!=0);
                     return vertices[k];
                 };
                 const auto a=point(i),b=point(i+1),c=point(i+2);
-                area+=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+                const float cross=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+                assert(flip?cross<0:cross>0);
+                area+=cross;
             }
             assert(area==(flip?-32.f:32.f));
         }
         // Splitting the original indices at each seam locks every vertex.
         for(unsigned i=0;i<indices.size();++i)indices[i]=uint16_t(i);
-        part.distant.clear();
+        part.lod[0]={};
         meshes::distantSection(part,vertices.data(),indices.data(),flip);
-        assert(part.distant.empty());
+        assert(part.lod[0].corners.empty()&&part.lod[1].corners.empty());
+
+        // A dense sheet should survive two reductions. The source index
+        // list keeps its winding even when the actor transform flips it.
+        constexpr int cells=22,stride=cells+1;
+        vertices.clear();
+        indices.clear();
+        std::vector<int> expanded;
+        auto triangle=[&](int a,int b,int c){
+            for(int id:{a,b,c})indices.push_back(uint16_t(id));
+            if(flip)std::swap(b,c);
+            for(int id:{a,b,c}){
+                expanded.push_back(id);
+                vertices.push_back({.3f*(id%stride),.3f*(id/stride),0,0});
+            }
+        };
+        for(int y=0;y<cells;++y)for(int x=0;x<cells;++x){
+            const int a=y*stride+x;
+            triangle(a,a+1,a+stride+1);
+            triangle(a,a+stride+1,a+stride);
+        }
+        utvk::RayMaterials::Section grid{0,uint32_t(vertices.size()),{}};
+        meshes::distantSection(grid,vertices.data(),indices.data(),flip);
+        size_t previous=vertices.size();
+        for(const auto& lod:grid.lod){
+            assert(!lod.corners.empty()&&lod.corners.size()%3==0&&lod.corners.size()<previous);
+            assert(std::isfinite(lod.error)&&lod.error>0);
+            previous=lod.corners.size();
+            std::map<std::pair<int,int>,unsigned> edges;
+            auto edge=[&](int a,int b){++edges[{std::min(a,b),std::max(a,b)}];};
+            auto point=[&](size_t i){
+                assert(lod.corners[i]<expanded.size());
+                return expanded[lod.corners[i]];
+            };
+            // Integer grid units make the signed area and winding exact.
+            int area=0;
+            for(size_t i=0;i<lod.corners.size();i+=3){
+                const int a=point(i),b=point(i+1),c=point(i+2);
+                const int cross=(b%stride-a%stride)*(c/stride-a/stride)
+                               -(b/stride-a/stride)*(c%stride-a%stride);
+                assert(flip?cross<0:cross>0);
+                area+=cross;
+                edge(a,b);edge(b,c);edge(c,a);
+            }
+            assert(area==(flip?-2:2)*cells*cells);
+            // Every original boundary segment occurs once. All internal
+            // edges must be shared, with no cracks or non-manifold joins.
+            int border=0;
+            for(const auto& [ends,count]:edges){
+                const auto [a,b]=ends;
+                const bool horizontal=b==a+1&&a/stride==b/stride&&(a/stride==0||a/stride==cells);
+                const bool vertical=b==a+stride&&(a%stride==0||a%stride==cells);
+                if(horizontal||vertical){assert(count==1);++border;}
+                else assert(count==2);
+            }
+            assert(border==4*cells);
+        }
     }
 }
 

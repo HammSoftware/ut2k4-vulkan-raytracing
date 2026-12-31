@@ -22,8 +22,124 @@ void Renderer::frame(const Vertex*,uint32_t,const Draw*,uint32_t,bool,const uint
 void Renderer::readback(uint32_t*,uint32_t){}
 }
 
+static int checkStaticLod(bool reversed){
+    using namespace urgl;
+    View v{};
+    PreparedBatch b{};
+    // ABC with two interior points D and E. First remove E, then D.
+    // The package stores offsets into the expanded triangles, not vertex IDs.
+    utvk::Vertex verts[]={{0,0,0},{6,0,0},{0,6,0},{1,1,0},{1,.5f,0}};
+    for(unsigned i=0;i<5;++i)verts[i].color=i;
+    uint32_t indices[]={0,1,4, 1,3,4, 3,0,4, 1,2,3, 2,0,3};
+    if(reversed)for(unsigned i=0;i<15;i+=3)std::swap(indices[i+1],indices[i+2]);
+    b.mesh=std::make_shared<const utvk::RasterMesh>(verts,5,indices,15);
+    b.reversed=reversed;
+    b.levelPart=0;
+    v.world.surfaces.sections.push_back({0,15,{}});
+    auto& part=v.world.surfaces.sections.front();
+    part.centre[0]=part.centre[1]=part.extent[0]=part.extent[1]=3;
+    part.lod[0].corners={0,1,4, 9,10,11, 12,13,14};
+    part.lod[0].error=.55f;
+    part.lod[1].corners={0,1,10};
+    part.lod[1].error=2.5f;
+    RenderState s{};
+    s.proj=s.view=Mat4::Identity();
+    s.proj.m[0]=s.proj.m[11]=1;
+    s.proj.m[5]=1.6f;
+    s.proj.m[14]=-1;
+    s.proj.m[15]=0;
+    utvk::Draw full{};
+    full.mesh=b.mesh;
+    full.count=5;full.indexCount=15;
+    full.w=1920;full.h=1200;
+    full.opaqueCoverage=true;
+    auto& mem=v.memory;
+    // Keep unrelated cache entries and draws in the accounting.
+    size_t other=4096;
+    mem.batchBytes=other+b.bytes();
+    auto check=[&](utvk::Draw d,float depth,unsigned detail){
+        s.view.m[14]=depth;
+        const auto input=d.mesh;
+        mem.retainedVerts=300+d.count;
+        mem.retainedIndices=600+d.indexCount;
+        selectDistant(v,s,b,d);
+        if(b.detail!=detail||!d.mesh||d.mesh!=(detail?b.lod[detail-1]:input)||
+           d.count!=5-detail||d.indexCount!=15-6*detail||
+           mem.retainedVerts!=300+d.count||mem.retainedIndices!=600+d.indexCount||
+           mem.batchBytes!=other+b.bytes())return false;
+        if(!detail)return true;
+        if(d.mesh->verts.size()!=d.count||d.mesh->indices.size()!=d.indexCount)return false;
+        const unsigned medium[]={0,1,3, 1,2,3, 2,0,3},farIds[]={0,1,2};
+        for(unsigned i=0;i<d.indexCount;++i){
+            const auto idx=d.mesh->indices[i];
+            const auto j=reversed&&i%3?i/3*3+3-i%3:i;
+            if(idx>=d.count||d.mesh->verts[idx].color!=(detail==1?medium:farIds)[j])return false;
+        }
+        return true;
+    };
+    auto skip=full;
+    skip.opaqueCoverage=false;
+    if(!check(skip,5000,0))return 420;
+    skip=full;skip.layers=utvk::Draw::Projector;
+    if(!check(skip,5000,0))return 421;
+    skip=full;skip.terrainIndices=std::make_shared<utvk::TerrainIndices>(std::vector<uint16_t>{0,1,2});
+    if(!check(skip,5000,0))return 422;
+    skip=full;skip.mesh=std::make_shared<const utvk::RasterMesh>(verts,5,indices,15);
+    if(!check(skip,5000,0))return 423;
+    b.levelPart=~0u;
+    if(!check(full,5000,0))return 424;
+    b.levelPart=0;part.count=12;
+    if(!check(full,5000,0))return 425;
+    part.count=15;
+    // Even an almost exact reduction must leave a nearby object untouched.
+    part.lod[0].error=.001f;
+    if(!check(full,100,0)||b.lod[0]||b.lod[1])return 426;
+    part.lod[0].error=.55f;
+    const auto originalBytes=b.bytes();
+    auto storage=[](const utvk::RasterMesh& m){
+        return m.verts.capacity()*sizeof(utvk::Vertex)+m.indices.capacity()*sizeof(uint32_t);
+    };
+    if(!check(full,1200,1)||b.lod[1]||b.bytes()!=originalBytes+storage(*b.lod[0]))return 427;
+    const auto mid=b.lod[0];
+    const auto midBytes=b.bytes();
+    // A cold coarse level cannot fit. Retain the already resident finer mesh.
+    other=Memory::batchLimit-midBytes;
+    mem.batchBytes=Memory::batchLimit;
+    if(!check(full,5000,1)||b.lod[0]!=mid||b.lod[1]||b.bytes()!=midBytes)return 428;
+    other=4096;
+    mem.batchBytes=other+midBytes;
+    if(!check(full,5000,2)||b.bytes()!=midBytes+storage(*b.lod[1])||b.lod[0]!=mid)return 429;
+    const auto coarse=b.lod[1];
+    const auto bothBytes=b.bytes();
+    s.proj.m[0]=2.f;
+    if(!check(full,100000,0))return 430;
+    s.proj.m[0]=1.f;
+    if(!check(full,5000,2)||!check(full,1200,1)||!check(full,100,0))return 431;
+    if(b.lod[0]!=mid||b.lod[1]!=coarse||b.bytes()!=bothBytes)return 432;
+    // At 450 units, only an already selected medium level should remain.
+    if(!check(full,450,0)||!check(full,600,1)||!check(full,450,1)||!check(full,400,0))return 433;
+    if(!check(full,1550,1)||!check(full,1800,2)||!check(full,1550,2)||!check(full,1400,1))return 434;
+    // Raster-only matches supply ordering without claiming the live ray
+    // geometry or setting a skin (including with a mirrored actor).
+    part.rasterOnly=true;
+    utvk::RayVertex submitted[15]{};
+    for(unsigned i=0;i<15;++i){
+        auto& p=verts[indices[i]];
+        submitted[i]={p.x,p.y,p.z,0};
+    }
+    v.world.level.assign(submitted,submitted+15);
+    if(reversed)for(unsigned i=0;i<15;i+=3)std::swap(v.world.level[i+1],v.world.level[i+2]);
+    PreparedBatch otherBatch;
+    if(shareSection(v,otherBatch,submitted,nullptr,12)||otherBatch.levelPart!=~0u)return 435;
+    if(shareSection(v,otherBatch,submitted,nullptr,15)||otherBatch.levelPart!=0||
+       otherBatch.reversed!=reversed||part.skin||v.sharedLevel)return 436;
+    return 0;
+}
+
 int main(){
     using namespace urgl;
+    for(bool reversed:{false,true})if(int error=checkStaticLod(reversed))return error;
+    puts("Static LOD: both windings, zoom, near protection, cache reuse and budget fallback passed");
     {
         OutputRate counter;
         utvk::Stats sample{};

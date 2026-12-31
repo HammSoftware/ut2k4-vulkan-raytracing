@@ -141,6 +141,7 @@ bool panelInView(const RayScene& scene){
 // A single read-only storage buffer keeps the layout independent of the
 // number of UE2 materials. A fixed header precedes UV and RGBA8 arrays.
 Transform receiverFrame(Transform vp);
+constexpr size_t panelCapacity=16; // Match PanelMaterials in reflections.glsl.
 struct MirrorData {
     struct Panel { float plane[4],lo[4],hi[4]; };
     Transform current{},previous{},rays{};
@@ -148,7 +149,7 @@ struct MirrorData {
     uint32_t liveFirst{},liveCoords{},skinCount{},effectFirst{};
     uint32_t bounces=1,flags=0;
     float previousJitter[2]{};
-    Panel panels[8]{};
+    Panel panels[panelCapacity]{};
     int32_t origin[4]{};
     uint32_t flameLights[68]{};
     HealthLights health{};
@@ -157,7 +158,7 @@ struct MirrorData {
     // bin masks instead of looping over 128 lights per reflected pixel.
     uint32_t pickupBins[3][64][4]{};
 };
-static_assert(sizeof(MirrorData)==1040+sizeof(FireflyLights)+3*64*16&&sizeof(RayUV)==16&&sizeof(RayLight)==48);
+static_assert(sizeof(MirrorData)==656+48*panelCapacity+sizeof(FireflyLights)+3*64*16&&sizeof(RayUV)==16&&sizeof(RayLight)==48);
 // Fixed offsets keep the UV and skin payload valid when a runtime lamp
 // appears. Only the active lights and words in each tile are uploaded.
 constexpr size_t lightCapacity=RayMaterials::maxLights+64;
@@ -313,7 +314,7 @@ struct Scene {
             header.liveCoords=uint32_t(scene->residentUV.size()+scene->liveUV.size());
             if(!scene->effects.empty())header.effectFirst=uint32_t((staticCount+capacity)*3);
             header.skinCount=uint32_t(scene->skinTexels.size());
-            if(d.opt.reflections)header.count=uint32_t(std::min<size_t>(8,m->mirrors.size()));
+            if(d.opt.reflections)header.count=uint32_t(std::min(panelCapacity,m->mirrors.size()));
             header.coords=uint32_t(m->coordCount());
             header.texels=uint32_t(m->texels.size());
             // Select by distance to the shaded point in lighting(), never
@@ -535,7 +536,7 @@ struct Scene {
         }
         if(dirty&&d.opt.reflections&&scene&&!scene->surfaces.mirrors.empty())
             log("Ray-traced mirrors active: %zu panel(s), %zu BSP vertices, %zu texels, %zu lights",
-                std::min<size_t>(8,scene->surfaces.mirrors.size()),scene->surfaces.coords.size(),
+                std::min(panelCapacity,scene->surfaces.mirrors.size()),scene->surfaces.coords.size(),
                 scene->surfaces.texels.size(),scene->surfaces.lights.size());
         revision=scene?scene->revision:0;
         dirty=false;

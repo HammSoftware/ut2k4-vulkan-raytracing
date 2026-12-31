@@ -1844,7 +1844,7 @@ try {
             foreach ($package in 'PD6GeoBlick','PDWohnung','PDZaun') {
                 Copy-Item -LiteralPath "$AlphaRoot\$package.usx" -Destination "$scratch\StaticMeshes" -Force
             }
-            foreach ($package in 'PDKeller','PDWerkraum','PDWohnwelt','PDInterieur','PDMobiliar','PDSicht','PD6GeoPassage','PDAussen','PDAbend','PaydorSteg','PDAnstieg','PDWege','PD6GeoAlphaBoden','PD6GeoHorizont') {
+            foreach ($package in 'PDKeller','PDWerkraum','PDAtelier','PDLinden','PDWohnwelt','PDInterieur','PDMobiliar','PDSicht','PD6GeoPassage','PDAussen','PDAbend','PaydorSteg','PDAnstieg','PDWege','PD6GeoAlphaBoden','PD6GeoHorizont') {
                 if (Test-Path -LiteralPath "$AlphaRoot\$package.usx") {
                     Copy-Item -LiteralPath "$AlphaRoot\$package.usx" -Destination "$scratch\StaticMeshes" -Force
                 }

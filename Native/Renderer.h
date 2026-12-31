@@ -110,15 +110,18 @@ enum class Emission : uint8_t { None, Lamp, Plasma, Liquid, Particle, Beam, Spla
 // ordinary lamp envelopes (1) and level-authored lava jet anchors.
 inline constexpr uint8_t jetAnchor=2;
 struct RayMaterials {
-    // Opaque USX sections with geometry already present in the level BLAS,
-    // but no UVs in the compact mirror atlas. A visible draw can supply
-    // its actual skin and vertex colours without a second copy of the mesh.
+    // A reduced raster index refers to a corner in the full level section.
+    // Rays always use that original geometry and its unmodified UVs.
+    struct Detail {
+        std::vector<uint16_t> corners;
+        float error{};
+    };
     struct Section {
         uint32_t first,count;
         std::shared_ptr<const std::vector<RayUV>> skin;
-        // Optional raster-only triangle corners, relative to first.
-        std::vector<uint16_t> distant;
-        float centre[3]{},extent[3]{},error{};
+        std::array<Detail,2> lod;
+        float centre[3]{},extent[3]{};
+        bool rasterOnly=false; // Preserve the original live-ray path on other maps.
     };
     std::vector<Section> sections;
     uint32_t sectionEnd{};

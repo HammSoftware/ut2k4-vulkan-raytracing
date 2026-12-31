@@ -977,7 +977,19 @@ int distanceProbe(){
     int ammo=green(spill(0,0))-green(bare);
     scene.fireflies.pickupUp={0,0,1,0};
     int litAmmo=green(spill(0,0))-green(bare);
-    if(ammo<3||ammo>6||litAmmo<ammo+7||litAmmo>ammo+11)return 241;
+    if(ammo<3||ammo>6||litAmmo<ammo+12||litAmmo>ammo+17)return 241;
+    // The live crate's soft overhead cone is independent of its panel
+    // colour and class. A second pack outside the footprint adds no wash.
+    face={};
+    auto ammoSpot=[&](float x,float kind){
+        scene.fireflies.pickupSources[0]={x,0,500,kind};
+        return green(spill(0,0))-green(bare);
+    };
+    const int centerLight=ammoSpot(0,104),edgeLight=ammoSpot(24,104);
+    printf("Ammo spot: centre +%d green, side +%d, no coloured panel\n",centerLight,edgeLight);
+    if(centerLight<12||centerLight>17||edgeLight<5||edgeLight>10||
+       ammoSpot(0,106)!=centerLight||ammoSpot(0,150)!=centerLight||
+       ammoSpot(48,104)!=0||ammoSpot(48,150)!=0)return 255;
     scene.fireflies={};
     int link=green(spill(524,HealthLights::linkGun))-green(bare);
     if(std::abs(2*link-(green(spill(524,-120))-green(bare)))>2)return 153;
@@ -1223,6 +1235,15 @@ int mirrorProbe(){
     auto channel=[&](int x,int c){return (center(x)>>(8*c))&255;};
     sample(1);
     if(channel(32,0)<225||channel(96,1)<225||center(5)!=grey)return 34;
+    // Keep the only visible panel behind nine off-screen mirrors in the
+    // upload order. Its full image must still match the single-panel case.
+    const RayMirror outside{{0,0,-1},10,{90,-8,10},{106,8,10}};
+    const auto single=pixels;
+    scene.surfaces.mirrors.insert(scene.surfaces.mirrors.begin(),9,outside);
+    ++scene.revision;
+    sample(1);
+    if(pixels!=single)return 176;
+    puts("Mirror: panel 10 matches the single-panel image");
     for(auto request:{u"VULKANMENU APPLY 2 0 0 0 0 0",u"VULKANMENU APPLY 2 0 0 1 1 0"}){
         if(r.control(request)!="VKM2 OK"||r.stats().reflections)return 42;
         sample(1);
@@ -1352,6 +1373,8 @@ int mirrorProbe(){
     // At pixel 86 the ray hits the front mirror at x=3.52, the rear
     // mirror at x=8.77 and the blue card at x=12.27. The card lies
     // outside the camera frustum and cannot be hit on the first leg.
+    // The second bounce must reach the last slot of the GPU panel array.
+    scene.surfaces.mirrors.resize(15,outside);
     scene.surfaces.mirrors.push_back({{0,0,1},5,{-16,-16,-5},{16,16,-5}});
     for(int q:{0,1,2,2,1,3})
         scene.level.push_back({q&1?24.f:8.f,q&2?8.f:-8.f,5,blue});

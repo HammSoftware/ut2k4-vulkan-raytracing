@@ -2,7 +2,7 @@
 
 **A native Vulkan renderer for Unreal Tournament 2004.** Select Vulkan in the game's Display menu to add ray-traced reflections, indirect lighting, contact shadows and NVIDIA DLSS to the maps you already play.
 
-[Download 0.1.0 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.0/Vulkan-for-UT2K4-v0.1.0-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
+[Download 0.1.1 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.1/Vulkan-for-UT2K4-v0.1.1-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
 
 ![Two UT2004 fighters in the mirror chamber at DM-VulkanLab](docs/screenshots/vulkan-lab.png)
 
@@ -36,7 +36,7 @@ With reflections on, the Classic Sniper Rifle also shows the aiming point in the
 
 ![The installer showing the Vulkan driver, NVIDIA runtime and Test map as separate options](docs/screenshots/installer.png)
 
-Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.0** and confirm the restart.
+Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.1** and confirm the restart.
 
 ![Selecting the Vulkan renderer in the UT2004 Display menu](docs/screenshots/display.png)
 
@@ -88,13 +88,13 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 ## Known limits and feedback
 
-This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.0/RayTracing/README.md) for details.
+This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.1/RayTracing/README.md) for details.
 
 The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004.ini`. This can conflict with other menu mods. Uninstall restores the previous controller and renderer if the Vulkan entries are still selected.
 
 **Found a bug or have a suggestion?** Please send [ut2k4@hamm-software.com](mailto:ut2k4@hamm-software.com) a screenshot, the map name, your GPU and driver version, your Vulkan settings and the steps to reproduce it.
 
-Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the output of `Get-FileHash .\Vulkan-for-UT2K4-v0.1.0-Win64.zip -Algorithm SHA256` in PowerShell with the published `SHA256SUMS.txt` before extracting the archive. We scanned the 0.1.0 package with Microsoft Defender before publication. No threats were detected. See the [release notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/tag/v0.1.0) for Hamm Software’s guarantee and its scope.
+Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the output of `Get-FileHash .\Vulkan-for-UT2K4-v0.1.1-Win64.zip -Algorithm SHA256` in PowerShell with the published `SHA256SUMS.txt` before extracting the archive.
 
 Provided as is, without warranty of completeness, compatibility or correct operation. Project code is available under the [Mozilla Public License 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.md) for the UrGLDrv adapter, NVIDIA runtime and other dependencies.
 

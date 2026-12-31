@@ -212,7 +212,8 @@ void StockEmission(urgl::UrGLBackend& backend,const UMaterial* item,urgl::Materi
                 const bool oak=!_wcsicmp(token,L"Eichenlaminat");
                 if(oak||!_wcsicmp(token,L"OpalWarm")||!_wcsicmp(token,L"OpalVanille")){
                     const auto* pkg=ReadOffset<void*>(item,kUObjectOuterOffset);
-                    if(pkg&&!_wcsicmp(name(pkg),L"PDInterieur")&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)){
+                    if(pkg&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)&&
+                       (!_wcsicmp(name(pkg),L"PDInterieur")||(oak&&!_wcsicmp(name(pkg),L"PDLinden")))){
                         if(oak){
                             const auto& stage=desc.stages[0];
                             if(stage.isValid&&!stage.isCubemap)urgl::TagLaminate(backend,stage.texCacheId);
@@ -274,12 +275,26 @@ void StockEmission(urgl::UrGLBackend& backend,const UMaterial* item,urgl::Materi
                     return;
                 }
             }
+            // Only the film atlas pages on the screen. Keep the cabinet lit
+            // normally and let HotSurface lift the midtones without clipping.
+            if((type&MT_Texture)&&(*token|32)==L's'&&!_wcsnicmp(token,L"Stern",5)&&
+               token[5]>=L'0'&&token[5]<=L'3'&&token[6]>=L'0'&&token[6]<=L'9'&&!token[7]&&
+               ObjectClassOf(item)==&UTextureClass){
+                const auto* pkg=ReadOffset<void*>(item,kUObjectOuterOffset);
+                if(pkg&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)&&!_wcsicmp(name(pkg),L"PDKino")){
+                    desc.emissiveOverride=true;
+                    desc.emissiveScale=1.35f;
+                    return;
+                }
+            }
             // This sheet is used exclusively by the basement screens,
             // LED strips, fan inserts and the illuminated lettering.
             if((type&MT_Texture)&&(*token|32)==L'n'&&!_wcsicmp(token,L"Nachtturnier")&&
                ObjectClassOf(item)==&UTextureClass){
                 const auto* pkg=ReadOffset<void*>(item,kUObjectOuterOffset);
-                if(pkg&&!_wcsicmp(name(pkg),L"PDKeller")&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)){
+                if(pkg&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)&&
+                   (!_wcsicmp(name(pkg),L"PDKeller")||!_wcsicmp(name(pkg),L"PDLinden")||
+                    !_wcsicmp(name(pkg),L"PDKontor"))){
                     desc.emissiveOverride=true;
                     desc.emissiveScale=1.f;
                     return;

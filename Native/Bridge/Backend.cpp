@@ -75,15 +75,19 @@ struct PreparedBatch {
     std::vector<utvk::RayUV> uv;
     uint32_t levelPart=~0u;
     std::shared_ptr<const std::vector<utvk::RayUV>> levelSkin;
-    std::shared_ptr<const utvk::RasterMesh> distant;
-    bool useDistant=false,reversed=false;
+    std::array<std::shared_ptr<const utvk::RasterMesh>,2> lod;
+    unsigned detail=0;
+    bool reversed=false;
+    static size_t storage(const std::shared_ptr<const utvk::RasterMesh>& m){
+        return m?m->verts.capacity()*sizeof(utvk::Vertex)+m->indices.capacity()*4:0;
+    }
     uint32_t offset{},shape{};
     unsigned lastUsed{};
     size_t bytes() const {
-        return key.capacity()+(mesh?mesh->verts.capacity()*sizeof(utvk::Vertex)+mesh->indices.capacity()*4:0)+
+        return key.capacity()+storage(mesh)+
                rays.capacity()*sizeof(utvk::RayVertex)+uv.capacity()*sizeof(utvk::RayUV)+
                (levelSkin?levelSkin->capacity()*sizeof(utvk::RayUV):0)+
-               (distant?distant->verts.capacity()*sizeof(utvk::Vertex)+distant->indices.capacity()*4:0)+
+               storage(lod[0])+storage(lod[1])+
                (terrainIndices?terrainIndices->values.capacity()*2:0);
     }
 };
@@ -94,6 +98,10 @@ struct ModelInput {
     std::vector<uint8_t> key;
     std::vector<GeoVertex> vertices;
     std::vector<uint32_t> indices;
+    bool tooLarge=false;
+    size_t geometryBytes() const {
+        return vertices.capacity()*sizeof(GeoVertex)+indices.capacity()*sizeof(uint32_t);
+    }
 };
 struct Memory {
     // Keep both sides of a quick camera turn resident. Paydor alone uses
@@ -101,7 +109,8 @@ struct Memory {
     static constexpr size_t batchLimit=160u<<20, batchCount=6144;
     bool full() const {return batchBytes>batchLimit||batches.size()>batchCount;}
     std::unordered_map<uint64_t,ModelInput> models;
-    size_t modelBudget=0;
+    static constexpr size_t modelLimit=24u<<20;
+    size_t modelBudget=0,modelCount=0;
     std::unordered_map<uint64_t,PreparedBatch> batches;
     // A translated instance gets a distinct key, even if it is moving
     // continuously. Check each new entry just once, four submissions later.
@@ -159,6 +168,7 @@ struct View {
     double bitmapMs=0;
     size_t bitmapBytes=0,bcBytes=0;
     struct { size_t cover{},lit{},terrain{}; } decoded;
+    struct { size_t deferred{},added{},hits{},vertices{},budgetMiss{},keyMiss{}; } modelStats;
     ViewHistory history;
     VertexHistory animation;
     utvk::RayScene world;
@@ -174,10 +184,11 @@ struct View {
     uint64_t previousResidentRevision=0;
     unsigned residentReused=0,residentChanged=0;
     size_t sharedLevel=0;
-    unsigned distantSections=0,distantSaved=0;
+    std::unordered_map<size_t,std::vector<uint32_t>> sectionsByCount;
+    unsigned distantSections=0,distantSaved=0,usedLod[2]{};
     void beginResident(){
         sharedLevel=0;
-        distantSections=distantSaved=0;
+        distantSections=distantSaved=usedLod[0]=usedLod[1]=0;
         for(auto& part:world.surfaces.sections)part.skin.reset();
         ++rayFrame;
         residentBatches=residentVertices=0;
@@ -700,9 +711,10 @@ utvk::RayScene* newLevel(UrGLBackend& b,void* token,bool& reflections){
     v.jetCount=~0u;
     v.memory.batches.clear();v.memory.batchBytes=0;
     for(auto& list:v.memory.recent)list.clear();
-    v.memory.models.clear();v.memory.modelBudget=0;
+    v.memory.models.clear();v.memory.modelBudget=v.memory.modelCount=0;
     v.world.level.clear();
     v.world.surfaces={};
+    v.sectionsByCount.clear();
     v.world.skinTexels.clear();
     v.playerTexels=0;
     v.playerPaths.clear();
@@ -1229,6 +1241,7 @@ void UrGLBackend::BeginFrame(int w,int h){
     // once per frame, outside the thousands of draws and material checks.
     v.tracing=getenv("UTVK_TRACE")!=nullptr;
     v.decoded={};
+    v.modelStats={};
     if(v.timing)v.started=View::Clock::now();
     v.memory.reused=v.memory.reusedRays=0;
     v.memory.retainedVerts=v.memory.retainedIndices=0;
@@ -1390,10 +1403,15 @@ void UrGLBackend::EndFrame(){
                 diagnostic("Cache %zu batches, %zu MiB, %zu live triangles reused",
                            v.memory.batches.size(),v.memory.batchBytes>>20,v.memory.reusedRays/3);
                 if(!v.world.surfaces.sections.empty())
-                    diagnostic("Static overlap %zu triangles shared across %zu registered sections, LOD %u sections %u triangles saved",
-                               v.sharedLevel/3,v.world.surfaces.sections.size(),v.distantSections,v.distantSaved);
+                    diagnostic("Static overlap %zu triangles shared across %zu registered sections, LOD %u sections %u triangles saved (L1 %u L2 %u focal %.3f)",
+                               v.sharedLevel/3,v.world.surfaces.sections.size(),v.distantSections,v.distantSaved,
+                               v.usedLod[0],v.usedLod[1],v.sceneFocal);
                 diagnostic("Decoded vertices: cover %zu terrain %zu dynamic lighting %zu",
                            v.decoded.cover,v.decoded.terrain,v.decoded.lit);
+                diagnostic("Model inputs: %zu ready of %zu, %zu KiB, %zu hits (%zu vertices), %zu deferred, %zu added, %zu budget misses, %zu key misses",
+                           v.memory.modelCount,v.memory.models.size(),v.memory.modelBudget>>10,
+                           v.modelStats.hits,v.modelStats.vertices,v.modelStats.deferred,
+                           v.modelStats.added,v.modelStats.budgetMiss,v.modelStats.keyMiss);
                 diagnostic("Mirror capture %.3f ms animated, %.3f ms items, %zu cached triangles",
                            v.poseMs/24,v.itemMs/24,v.itemVertices/3);
                 v.collectMs=v.renderMs=v.poseMs=v.itemMs=0;
@@ -1882,9 +1900,16 @@ static bool shareSection(View& v,PreparedBatch& batch,const utvk::RayVertex* p,
         return fabsf(a.x-b.x)<=.004f&&fabsf(a.y-b.y)<=.004f&&fabsf(a.z-b.z)<=.004f;
     };
     auto& parts=scene.surfaces.sections;
-    for(size_t k=0;k<parts.size();++k){
+    // Build once per level. Narrow the candidates on a batch miss before
+    // comparing every corner, without changing the order of identical parts.
+    if(v.sectionsByCount.empty()){
+        for(uint32_t i=0;i<parts.size();++i)v.sectionsByCount[parts[i].count].push_back(i);
+    }
+    const auto found=v.sectionsByCount.find(n);
+    if(found==v.sectionsByCount.end())return false;
+    for(uint32_t k:found->second){
         auto& section=parts[k];
-        if(section.count!=n||section.skin||
+        if(section.skin||
            (section.first<scene.surfaces.coords.size()&&section.first+n>scene.surfaces.coords.size())||
            section.first+n>scene.level.size())continue;
         const auto* level=scene.level.data()+section.first;
@@ -1896,6 +1921,13 @@ static bool shareSection(View& v,PreparedBatch& batch,const utvk::RayVertex* p,
                !same(level[i+2],p[i+(flip?1:2)]))break;
         }
         if(i!=n)continue;
+        // Outside the original overlap path, retain the matched corner
+        // ordering for raster LOD only. Do not change any ray submissions.
+        if(section.rasterOnly){
+            batch.levelPart=uint32_t(k);
+            batch.reversed=flip;
+            return false;
+        }
         if(uv&&uv[0].shape){
             auto data=std::make_shared<std::vector<utvk::RayUV>>(uv,uv+n);
             for(i=0;i<n;i+=3){
@@ -1915,52 +1947,65 @@ static bool shareSection(View& v,PreparedBatch& batch,const utvk::RayVertex* p,
     }
     return false;
 }
-// Project a conservative bound for the largest collapse in the section.
-// The narrow hysteresis band avoids toggling at the distance threshold.
+// Project the nearest possible depth of the section, in output pixels.
+// Each transition has hysteresis. Scope magnification always wins over
+// history, even if the prop is thousands of units away.
 static void selectDistant(View& v,const RenderState& s,PreparedBatch& batch,utvk::Draw& draw){
+    const unsigned previous=batch.detail;
+    batch.detail=0;
     if(batch.levelPart>=v.world.surfaces.sections.size()||!draw.opaqueCoverage||
        draw.mesh!=batch.mesh||draw.layers||draw.terrainIndices||!draw.mesh)return;
     const auto& part=v.world.surfaces.sections[batch.levelPart];
-    if(part.distant.empty()||draw.mesh->indices.size()!=part.count)return;
+    if(draw.mesh->indices.size()!=part.count||draw.indexCount!=part.count||
+       (part.lod[0].corners.empty()&&part.lod[1].corners.empty()))return;
     const auto& view=s.view.m;
     float depth=view[14];
     for(unsigned i=0;i<3;++i)
         depth+=view[4*i+2]*part.centre[i]-fabsf(view[4*i+2])*part.extent[i];
-    const float focal=.5f*std::max(fabsf(s.proj.m[0])*draw.w,fabsf(s.proj.m[5])*draw.h);
-    if(!(depth>256&&focal>0&&part.error*focal<(batch.useDistant?.80f:.64f)*depth)){
-        batch.useDistant=false;
+    const float horizontal=fabsf(s.proj.m[0]);
+    const float focal=.5f*std::max(horizontal*draw.w,fabsf(s.proj.m[5])*draw.h);
+    if(!(depth>256&&focal>0&&horizontal>0&&horizontal<2.f))return;
+    const auto& src=*batch.mesh;
+    for(unsigned detail=2;detail;--detail){
+        const auto& level=part.lod[detail-1];
+        const float px=(detail==2?1.45f:1.10f)*(previous>=detail?1.14f:1.f);
+        if(level.corners.empty()||!(level.error*focal<px*depth))continue;
+        auto& mesh=batch.lod[detail-1];
+        if(!mesh){
+            const auto& corners=level.corners;
+            const size_t maxBytes=std::min(src.verts.size(),corners.size())*sizeof(utvk::Vertex)+corners.size()*4;
+            if(v.memory.batchBytes+maxBytes>Memory::batchLimit)continue;
+            // Allocate each immutable GPU cache key once, only on demand.
+            static thread_local std::vector<uint32_t> remap,indices;
+            static thread_local std::vector<utvk::Vertex> verts;
+            remap.assign(src.verts.size(),~0u);
+            verts.clear();indices.clear();
+            indices.reserve(corners.size());
+            verts.reserve(std::min(src.verts.size(),corners.size()));
+            auto corner=[&](size_t i){return batch.reversed&&i%3?i/3*3+3-i%3:i;};
+            for(size_t i=0;i<corners.size();++i){
+                const auto idx=src.indices[corner(corners[corner(i)])];
+                if(remap[idx]==~0u){
+                    remap[idx]=uint32_t(verts.size());
+                    verts.push_back(src.verts[idx]);
+                }
+                indices.push_back(remap[idx]);
+            }
+            mesh=std::make_shared<const utvk::RasterMesh>(verts.data(),verts.size(),indices.data(),indices.size());
+            v.memory.batchBytes+=PreparedBatch::storage(mesh);
+        }
+        batch.detail=detail;
+        draw.mesh=mesh;
+        const auto saved=draw.indexCount-uint32_t(mesh->indices.size());
+        v.memory.retainedIndices-=saved;
+        v.memory.retainedVerts-=draw.count-mesh->verts.size();
+        draw.count=uint32_t(mesh->verts.size());
+        draw.indexCount-=saved;
+        ++v.distantSections;
+        ++v.usedLod[detail-1];
+        v.distantSaved+=saved/3;
         return;
     }
-    if(!batch.distant){
-        const auto& src=*draw.mesh;
-        const size_t maxBytes=src.verts.size()*sizeof(utvk::Vertex)+part.distant.size()*4;
-        if(v.memory.batchBytes+maxBytes>Memory::batchLimit)return;
-        std::vector<uint32_t> remap(src.verts.size(),~0u),indices;
-        std::vector<utvk::Vertex> verts;
-        verts.reserve(src.verts.size());
-        indices.reserve(part.distant.size());
-        auto corner=[&](size_t i){return batch.reversed&&i%3?i/3*3+3-i%3:i;};
-        for(size_t i=0;i<part.distant.size();++i){
-            const auto idx=src.indices[corner(part.distant[corner(i)])];
-            if(remap[idx]==~0u){
-                remap[idx]=uint32_t(verts.size());
-                verts.push_back(src.verts[idx]);
-            }
-            indices.push_back(remap[idx]);
-        }
-        v.memory.batchBytes-=batch.bytes();
-        batch.distant=std::make_shared<const utvk::RasterMesh>(verts.data(),verts.size(),indices.data(),indices.size());
-        v.memory.batchBytes+=batch.bytes();
-    }
-    batch.useDistant=true;
-    draw.mesh=batch.distant;
-    const auto saved=draw.indexCount-uint32_t(draw.mesh->indices.size());
-    v.memory.retainedIndices-=saved;
-    v.memory.retainedVerts-=draw.count-draw.mesh->verts.size();
-    draw.count=uint32_t(draw.mesh->verts.size());
-    draw.indexCount-=saved;
-    ++v.distantSections;
-    v.distantSaved+=saved/3;
 }
 // UE2 uses model-local stream coordinates. Preserve dynamic geometry in the
 // same world frame as the map. Only the explicit pose pass submits effects:
@@ -2096,7 +2141,7 @@ static void addLiveGeometry(View& v,const RenderState& s,const utvk::Draw& d,con
     if(eligible&&cached->levelPart<scene.surfaces.sections.size()&&
        (!mirror||(cached->levelSkin&&cached->offset==offset&&cached->shape==shape))){
         auto& part=scene.surfaces.sections[cached->levelPart];
-        if(!part.skin||part.skin==cached->levelSkin){
+        if(!part.rasterOnly&&(!part.skin||part.skin==cached->levelSkin)){
             part.skin=cached->levelSkin;
             v.sharedLevel+=n;
             return;
@@ -2125,7 +2170,7 @@ static void addLiveGeometry(View& v,const RenderState& s,const utvk::Draw& d,con
         v.memory.batchBytes-=cached->bytes();
         cached->levelPart=~0u;
         cached->levelSkin.reset();
-        cached->distant.reset();cached->useDistant=false;
+        cached->lod={};cached->detail=0;
         if(eligible&&shareSection(v,*cached,out.data()+out.size()-n,
                                   mirror?coords.data()+coords.size()-n:nullptr,n)){
             cached->stampRays(++v.nextRayStamp);
@@ -3577,9 +3622,10 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
 }
 // Rotation and new lights invalidate baked vertices. The input of a
 // static indexed model is shared across instances until either buffer changes.
-static ModelInput* modelInput(Memory& m,GLuint handle,const uint8_t* src,size_t count,
+static ModelInput* modelInput(View& v,GLuint handle,const uint8_t* src,size_t count,
                               const uint8_t* key,size_t size){
     if(handle<=2||count<768||count>98304)return nullptr;
+    auto& m=v.memory;
     const auto gen=m.generations.find(handle);
     const auto ib=m.data.find(handle);
     if(gen==m.generations.end()||ib==m.data.end())return nullptr;
@@ -3589,18 +3635,35 @@ static ModelInput* modelInput(Memory& m,GLuint handle,const uint8_t* src,size_t 
     if(saved!=m.models.end()){
         auto& raw=saved->second;
         if(raw.generation!=gen->second||raw.offset!=offset||raw.key.size()!=size||
-           memcmp(raw.key.data(),key,size))return nullptr;
+           memcmp(raw.key.data(),key,size)){
+            if(v.timing)++v.modelStats.keyMiss;
+            return nullptr;
+        }
+        if(raw.tooLarge){
+            if(v.timing)++v.modelStats.budgetMiss;
+            return nullptr;
+        }
         return &raw;
     }
-    // At most one unique source vertex per index. A full cache falls
-    // back to the regular decoder until the next level.
-    const size_t cost=count*(sizeof(GeoVertex)+4)+size+sizeof(ModelInput);
-    if(m.modelBudget+cost>24u*1024*1024)return nullptr;
-    m.modelBudget+=cost;
-    auto& raw=m.models[slot];
+    // Keep only the input key on the first miss. Static meshes normally
+    // hit the finished batch thereafter. A second miss with identical
+    // streams but a different pose or light list merits a decoded copy.
+    if(m.modelBudget+sizeof(ModelInput)+size+count*sizeof(uint32_t)>Memory::modelLimit){
+        if(v.timing)++v.modelStats.budgetMiss;
+        return nullptr;
+    }
+    ModelInput raw;
     raw.key.assign(key,key+size);
+    const size_t cost=sizeof(ModelInput)+raw.key.capacity();
+    if(m.modelBudget+cost>Memory::modelLimit){
+        if(v.timing)++v.modelStats.budgetMiss;
+        return nullptr;
+    }
     raw.generation=gen->second;raw.offset=offset;
-    return &raw;
+    m.models.emplace(slot,std::move(raw));
+    m.modelBudget+=cost;
+    if(v.timing)++v.modelStats.deferred;
+    return nullptr;
 }
 // A confirmed single-bitmap patch has no vertex motion, material layers,
 // projectors or ray geometry. Emit just its live instance data. Keep the
@@ -3811,12 +3874,37 @@ static void preparedList(UrGLBackend& b,const uint8_t* src,size_t count,int base
     // models, whose transform and lighting change on every frame.
     const bool fixedWorld=s.streams.streamCount==1&&s.useStaticLighting&&!s.useDynamicLighting&&
         !memcmp(s.model.m,Mat4::Identity().m,sizeof(s.model.m));
-    auto* model=visible||fixedWorld?nullptr:modelInput(m,s.indexBufferHandle,src,count,key,geometrySize);
     size_t draws=v.draws.size();
-    if(model&&!model->vertices.empty())
-        writeTriangles(b,model->vertices.data(),model->vertices.size(),hasColor,hasUV1,model->indices.data(),count);
-    else if constexpr(std::is_invocable_v<Decode,ModelInput*>)decode(model);
-    else decode();
+    if constexpr(std::is_invocable_v<Decode,ModelInput*>){
+        auto* model=visible||fixedWorld?nullptr:modelInput(v,s.indexBufferHandle,src,count,key,geometrySize);
+        if(!model)decode(nullptr);
+        else if(!model->vertices.empty()){
+            if(v.timing){
+                ++v.modelStats.hits;
+                v.modelStats.vertices+=model->vertices.size();
+            }
+            writeTriangles(b,model->vertices.data(),model->vertices.size(),hasColor,hasUV1,model->indices.data(),count);
+        }else{
+            // indexedList has already submitted this draw. Charge only
+            // the compacted input, keeping the fallback valid if full.
+            ModelInput decoded;
+            decode(&decoded);
+            if(!decoded.vertices.empty()&&decoded.indices.size()==count){
+                const auto cost=decoded.geometryBytes();
+                if(m.modelBudget+cost<=Memory::modelLimit){
+                    model->vertices=std::move(decoded.vertices);
+                    model->indices=std::move(decoded.indices);
+                    m.modelBudget+=cost;
+                    ++m.modelCount;
+                    if(v.timing)++v.modelStats.added;
+                }else{
+                    // This cache only shrinks on a level reset.
+                    model->tooLarge=true;
+                    if(v.timing)++v.modelStats.budgetMiss;
+                }
+            }
+        }
+    }else decode();
     if(v.draws.size()!=draws+1)return;
     auto& d=v.draws.back();
     if(d.ui||d.indexCount!=count||d.staticProjector||(d.layers&(utvk::Draw::LayerMode|utvk::Draw::Projector)))return;
@@ -3846,7 +3934,7 @@ static void preparedList(UrGLBackend& b,const uint8_t* src,size_t count,int base
     stored.terrainIndices.reset();
     stored.rays.clear();stored.uv.clear();
     stored.levelPart=~0u;stored.levelSkin.reset();
-    stored.distant.reset();stored.useDistant=false;
+    stored.lod={};stored.detail=0;
     stored.key.reserve(keySize+indexBytes);
     stored.key.assign(key,key+keySize);
     stored.key.insert(stored.key.end(),src,src+indexBytes);

@@ -6,13 +6,17 @@
 bool ammoBox(float kind){return kind==150.||(kind>=101.&&kind<=106.);}
 vec3 ammoLight(uint index,vec3 point,vec3 albedo){
     vec4 l=pickupSources[index];
-    vec3 delta=(point-l.xyz)/l.w;
+    // The radius also encodes the pickup kind. Measure the overhead
+    // cone in world units so Bio and ordinary crates get the same spot.
+    vec3 delta=point-l.xyz;
     float z=dot(delta,pickupUp.xyz);
     float r2=max(0.,dot(delta,delta)-z*z);
-    float width=clamp(.24-.47*z,.04,.48);
-    float cone=(1.-smoothstep(.0,width*width,r2))*(1.-smoothstep(.2,.52,z));
-    // Reflected illumination depends on the receiver. Black remains black.
-    vec3 light=vec3(1.,.91,.73)*(.21*cone*dot(pickupUp.xyz,pickupUp.xyz)*max(0.,1.-dot(delta,delta)));
+    float width=clamp(34.-.36*z,17.,45.);
+    float cone=(1.-smoothstep(0.,width*width,r2))*(1.-smoothstep(27.,48.,abs(z)));
+    // Soft fill reaches the darker sides of the case. Keep true blacks
+    // and leave the separate coloured panel illumination unchanged.
+    vec3 spot=vec3(1.,.945,.84)*(.125*cone*dot(pickupUp.xyz,pickupUp.xyz))*clamp(2.6*albedo,0.,1.);
+    vec3 light=vec3(0.);
     vec4 patchCenter=ammoFaces[2u*index];
     uint id=uint(patchCenter.w);
     if(id!=0u){
@@ -45,7 +49,7 @@ vec3 ammoLight(uint index,vec3 point,vec3 albedo){
             light+=ammoTint(id)*energy;
         }
     }
-    return light*ammoGain*clamp(albedo*2.,0.,1.);
+    return spot+light*ammoGain*clamp(albedo*2.,0.,1.);
 }
 // Positions are in eye space in UE units, including negative z for an
 // off-camera emitter submitted by MirrorPoses. A bound only rejects work.

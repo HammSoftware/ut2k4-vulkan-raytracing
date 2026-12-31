@@ -10,7 +10,7 @@ layout(std430,set=RAY_SET,binding=5) readonly buffer PanelMaterials {
     uint liveFirst,liveCoords,skinCount,effectFirst;
     uint bounceLimit,rayFlags;
     vec2 previousJitter;
-    Panel panels[8];
+    Panel panels[16]; // Match panelCapacity in query.inl.
     ivec4 lightOrigin;
     uint flameLights[68];
     vec4 healthProjection;

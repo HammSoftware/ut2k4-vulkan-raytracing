@@ -683,9 +683,12 @@ public:
         collect(map);
     }
 
-    // At most 32 MiB for static UVs, leaving room for the live UVs,
-    // particle stream and two 16 MiB atlases in the 128 MiB ray buffer.
-    static constexpr std::size_t uvLimit=2'000'000;
+    // Keep material coordinates for late USX imports even when the object
+    // leaves the raster view. Reserve live geometry, particles, both world
+    // atlases and at least 8 MiB for player skins, as in playerRoom().
+    static constexpr std::size_t uvLimit=3'500'000;
+    static_assert((uvLimit+2'100'000+32'768*3)*sizeof(RayUV)
+                  +(1u<<20)+(40u<<20)<=RayScene::maxMaterialBytes);
     bool textured()const {return worldTextures;}
     void finish(RayMaterials& materials){
         if(worldTextures)materials.texels=std::move(pixels);
@@ -783,7 +786,7 @@ public:
                     // different export numbers to the very same bitmap.
                     const auto file=packages.find(label);
                     const auto& src=file!=packages.end()?file->second:p;
-                    const bool detail=tiles.count(label+"."+path)||path=="flauschgrau";
+                    const bool detail=tiles.count(label+"."+path)||path=="flauschgrau"||path=="sanitaer";
                     const int side=capture&&pixels.size()<(2u<<20)?1024:detail?256:
                                    pixels.size()<(2u<<20)?128:pixels.size()<(3u<<20)?64:32;
                     const int bitmap=leaf.bitmap;
