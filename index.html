@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Compare effects · Vulkan for UT2K4</title>
+<meta name="description" content="Drag across real UT2004 frames to compare reflection depth, indirect lighting, shadows, DLSS and more.">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#69f1cd;--fog:#b4c3ce;--line:#303b46}
+body{margin:0 auto;padding:0 clamp(16px,4vw,70px) 25px;max-width:1800px;background:#0b1016;color:#edf4fa;font:16px/1.48 system-ui,sans-serif}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:74px;border-bottom:1px solid var(--line);margin-bottom:26px}
+a{color:inherit;text-underline-offset:4px}a:hover{color:var(--mint)}
+header strong{display:flex;align-items:center;gap:11px;font-size:19px;letter-spacing:-.4px}
+header a,footer{font-size:14px;color:var(--fog)}
+main{display:grid;grid-template-columns:220px minmax(0,1fr);gap:clamp(20px,3vw,60px)}
+h1{font-size:clamp(24px,3vw,40px);margin:0;line-height:1.13;letter-spacing:-.035em}
+button,select{font:inherit;background:transparent;color:inherit;border:1px solid var(--line);padding:7px 14px;border-radius:7px;cursor:pointer}
+button:hover,select:hover{background:#1b2731}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+nav a{font-size:15px;display:flex;align-items:center;gap:13px;border-radius:7px;padding:7px 10px;text-decoration:none;color:#c7d3dd}
+nav a:hover{background:#15202b}
+nav a[aria-current]{background:#16322f;color:var(--mint);font-weight:600}
+nav span{font:12px monospace;opacity:.73}
+h2,#context{font:600 12px/1.5 system-ui;letter-spacing:.11em;text-transform:uppercase;margin:0 0 7px;color:var(--mint)}
+h2{color:#92a6b8;margin:19px 0 6px 10px}h2:first-child{margin-top:0}
+article{min-width:0}
+#frame{position:relative;max-width:100%;margin:16px auto 0;border-radius:10px;overflow:hidden;background:#030609;--cut:50%;isolation:isolate}
+#frame img{display:block;width:100%;height:100%;position:absolute;inset:0;object-fit:contain;user-select:none;background:#030609}
+#before{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#slide{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+#frame:focus-within{outline:2px solid var(--mint);outline-offset:3px}
+#divider{position:absolute;left:var(--cut);top:0;bottom:0;background:#fff;box-shadow:0 0 7px #000b;width:2px;pointer-events:none;transform:translateX(-1px)}
+#handle{position:absolute;top:50%;left:clamp(22px,var(--cut),100% - 22px);transform:translate(-50%,-50%);border-radius:100%;width:43px;height:43px;box-shadow:0 1px 14px #0008;display:grid;place-items:center;background:var(--mint);pointer-events:none}
+#frame.loading:after{content:attr(data-loading);position:absolute;inset:0;background:#121c26;display:grid;place-items:center}
+.controls{display:flex;gap:6px;align-items:center;justify-content:center;margin-top:12px}
+button[aria-pressed=true]{color:var(--mint);border-color:#4ac1a3;background:#16322f}
+.controls button{font-size:14px}
+p{margin:12px 0;color:#d4dde7;max-width:90ch}
+.help{font-size:14px;color:#99b0c1;margin-top:4px}
+#pick{width:100%;display:none;background:#18232c;margin:0 0 20px}
+footer{flex-wrap:wrap;border-top:1px solid var(--line);padding-top:18px;margin-top:25px}
+.pager{display:flex;gap:6px}.pager button{font-size:21px;padding:3px 11px}
+@media(max-width:900px){main{display:block}nav{display:none}#pick{display:block}header{margin-bottom:16px;height:60px}header strong{font-size:16px}.help{font-size:13px}.controls button{padding:7px 9px}.pager button{font-size:16px;padding:5px 8px}#handle{width:34px;height:34px}p{font-size:15px}}
+</style>
+</head>
+<body>
+<header><strong><svg width="32" height="28" viewBox="0 0 32 28" aria-hidden="true"><path fill="#69f1cd" d="M0 1h7l9 18L25 1h7L18 28h-4z"/><path fill="#5a9aad" d="M11 1h10l-5 10z"/></svg>Vulkan for UT2K4</strong><a href="https://github.com/HammSoftware/ut2k4-vulkan-raytracing#readme">GitHub ↗</a></header>
+<main>
+<nav aria-label="Compare rendering features"></nav>
+<article>
+<select id="pick" aria-label="Choose feature"></select>
+<div id="context"></div>
+<div class="row"><h1 id="title" aria-live="polite">Compare effects</h1>
+<div class="pager"><button id="prev" aria-label="Previous comparison">←</button><button id="next" aria-label="Next comparison">→</button></div></div>
+<p id="note"></p>
+<div id="frame" data-loading="Loading frames…" class="loading">
+<img id="after" alt=""><img id="before" alt="">
+<div id="divider"></div>
+<div id="handle"><svg viewBox="0 0 28 20" width="26" fill="none" stroke="#092321" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l-5 5 5 5m10-10 5 5-5 5"/></svg></div>
+<input id="slide" type="range" min="0" max="100" step="1" value="50" aria-label="Comparison divider" aria-describedby="instruction">
+</div>
+<div class="controls"><button id="left">Off</button><button id="split">Split</button><button id="right">On</button></div>
+<p id="instruction" class="help">Drag the divider or use the arrow keys. Select a side to see the complete frame.</p>
+<div class="row help"><a id="openLeft" target="_blank" rel="noopener">Left image ↗</a><a id="openRight" target="_blank" rel="noopener">Right image ↗</a></div>
+</article>
+</main>
+<footer><span>Unreal Tournament 2004 · NVIDIA GeForce RTX 4070 Ti</span><a href="https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/latest">Latest release ↗</a></footer>
+<noscript>Use the GitHub README for side-by-side screenshots without JavaScript.</noscript>
+<script>
+const shots = [
+ [
+  "game",
+  "Ray-traced reflections",
+  "DM-VulkanLab · Mirror",
+  "Follow the blue rail past the two posts. The mirror shows the corridor behind the camera, including objects outside the main view."
+ ],
+ [
+  "bounce",
+  "Reflection depth",
+  "DM-VulkanLab · Mirror",
+  "Look at the water below the mirror. With more bounces, a ray can hit the mirror after it hits the pool and pick up the lights behind you.",
+  "1 bounce",
+  "4 bounces"
+ ],
+ [
+  "metal",
+  "Reflective metal",
+  "DM-VulkanLab · Surface",
+  "Look for the opposite wall in the rusty panel on the right. The reflection follows the finish of the metal."
+ ],
+ [
+  "gi",
+  "Global illumination",
+  "DM-VulkanLab · Surface",
+  "Light from the lava reaches the side of the white block and the inside of the grate. Ambient occlusion stays off for this RTGI comparison."
+ ],
+ [
+  "light",
+  "Colour spill",
+  "DM-VulkanLab · Light",
+  "Watch the cool and warm sides of the sphere. RTGI traces one bounce of indirect light from the surrounding surfaces."
+ ],
+ [
+  "ao",
+  "Ambient occlusion",
+  "DM-VulkanLab · Surface",
+  "Look just above the yellow base. RTAO darkens the lower edges where nearby surfaces block light. RTGI stays off in both shots."
+ ],
+ [
+  "shafts",
+  "Light shafts",
+  "DM-Compressed",
+  "Look across the catwalk under the lamp on the left. Light shafts make the beam itself visible, like a spotlight in dusty air. RTGI stays on in both shots."
+ ],
+ [
+  "bloom",
+  "Soft bloom",
+  "DM-VulkanLab · Mirror",
+  "Look along the bright cyan trim above the mirror. A faint halo extends past the edges of the light."
+ ],
+ [
+  "exposure",
+  "Auto exposure",
+  "DM-VulkanLab · Light",
+  "See how the dark wall panels and the lit floor change together. The driver adjusts brightness gradually before drawing the HUD."
+ ],
+ [
+  "hdr",
+  "HDR output",
+  "DM-Rankin · SDR preview",
+  "Both images use the same reduced scale to fit this display. The driver replayed one frame through its scRGB output with reference white and expanded scene highlights. These previews cannot reproduce monitor brightness.",
+  "160 nit reference",
+  "400 nit peak"
+ ],
+ [
+  "quality",
+  "DLSS Super Resolution",
+  "DM-VulkanLab · Mirror",
+  "Compare the oblique ceiling strips and the lettering at full size. Quality mode reconstructs the same output resolution from a smaller input.",
+  "Native",
+  "DLSS Quality"
+ ],
+ [
+  "dlaa",
+  "DLAA",
+  "DM-VulkanLab · Mirror",
+  "Look along the slanted rails. DLAA smooths edges at the full output resolution. Both images are stored losslessly.",
+  "Off",
+  "DLAA"
+ ],
+ [
+  "rates",
+  "Frame Generation",
+  "DM-VulkanLab · FPS counter",
+  "Watch the FPS counter. The additional gen FPS line includes generated frames. These are individual samples. A still image cannot demonstrate smoothness.",
+  "Off",
+  "2×"
+ ],
+ [
+  "wide",
+  "Ultrawide view",
+  "DM-VulkanLab · Horizontal+",
+  "The central view keeps the same height. Slide across the side areas to see how much more of the room fits at 32:9. The 16:9 capture is centred at its original proportions.",
+  "16:9",
+  "32:9"
+ ],
+ [
+  "graph",
+  "Frame time graph",
+  "DM-VulkanLab · Mirror",
+  "Look at the lower right. Teal tracks game frame time and gold tracks GPU time. The first grid line marks 16.7 ms, the budget for 60 game frames per second."
+ ]
+];
+const groups = {0:'Reflections',3:'Lighting',7:'Display',10:'NVIDIA',13:'View & timing'};
+const $ = id => document.getElementById(id);
+const links = [];
+let selectGroup, current = 0, request = 0;
+const nav = document.querySelector('nav');
+shots.forEach(([id,title],i)=>{
+  if (groups[i]) {
+    const group=document.createElement('h2');
+    group.textContent=groups[i];
+    nav.append(group);
+    selectGroup=document.createElement('optgroup');
+    selectGroup.label=groups[i];
+    $('pick').append(selectGroup);
+  }
+  const link=document.createElement('a');
+  link.href='#'+id;
+  const number=document.createElement('span');
+  number.textContent=String(i+1).padStart(2,'0');
+  link.append(number,title);
+  links.push(link);
+  nav.append(link);
+  selectGroup.append(new Option(title,id));
+});
+function cut(value){
+  $('slide').value=value;
+  $('frame').style.setProperty('--cut',value+'%');
+  $('slide').setAttribute('aria-valuetext',value+'% '+$('left').textContent+', '+(100-value)+'% '+$('right').textContent);
+  for(const [name,n] of [['left',100],['split',50],['right',0]])
+    $(name).setAttribute('aria-pressed',String(value===n));
+  $('handle').style.display=value===0||value===100?'none':'grid';
+  $('divider').hidden=value===0||value===100;
+}
+async function load(){
+  const ticket=++request;
+  current=Math.max(0,shots.findIndex(row=>row[0]===location.hash.slice(1)));
+  const [id,title,scene,hint,left='Off',right='On']=shots[current];
+  $('pick').value=id;
+  links.forEach((link,i)=>i===current?link.setAttribute('aria-current','page'):link.removeAttribute('aria-current'));
+  document.title=title+' · Vulkan for UT2K4';
+  $('title').textContent=title;
+  $('context').textContent=scene;
+  $('note').textContent=hint;
+  $('left').textContent=left;
+  $('right').textContent=right;
+  const frame=$('frame');
+  frame.dataset.loading='Loading frames…';
+  frame.classList.add('loading');
+  const ratio=id==='wide'?32/9:id==='rates'?16/9:16/10;
+  frame.style.aspectRatio=String(ratio);
+  frame.style.width='min(100%, '+(ratio*68)+'vh)';
+  cut(50);
+  const a=$('before'),b=$('after');
+  a.src=$('openLeft').href='images/'+id+'-left.webp';
+  b.src=$('openRight').href='images/'+id+'-right.webp';
+  a.alt=scene+' — '+title+' · '+left;
+  b.alt=scene+' — '+title+' · '+right;
+  $('openLeft').textContent=left+' at full size ↗';
+  $('openRight').textContent=right+' at full size ↗';
+  try {
+    await Promise.all([a.decode(),b.decode()]);
+    if(ticket!==request)return;
+    frame.classList.remove('loading');
+  } catch(e) {
+    if(ticket===request)frame.dataset.loading='Could not load this pair. Try the full-size links below.';
+  }
+}
+$('pick').onchange=()=>location.hash=$('pick').value;
+$('slide').oninput=e=>cut(Number(e.target.value));
+$('prev').onclick=()=>location.hash=shots[(current+shots.length-1)%shots.length][0];
+$('next').onclick=()=>location.hash=shots[(current+1)%shots.length][0];
+$('left').onclick=()=>cut(100);
+$('split').onclick=()=>cut(50);
+$('right').onclick=()=>cut(0);
+window.addEventListener('hashchange',load);
+load();
+</script>
+</body></html>
