@@ -2,7 +2,7 @@
 # Windows PowerShell 5.1. Exercise the compiled updater without starting the
 # launcher, accessing GitHub, loading the driver or touching a game installation.
 [CmdletBinding()]
-param([string]$LauncherPath=(Join-Path $PSScriptRoot 'out\Vulkan for UT2K4.exe'))
+param([string]$LauncherPath)
 
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -10,6 +10,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.Web.Extensions
 Add-Type -AssemblyName System.Net.Http
 $project=Split-Path -Parent $PSScriptRoot
+if (!$LauncherPath) { $LauncherPath=Join-Path $PSScriptRoot 'out\Vulkan for UT2K4.exe' }
 $exe=(Resolve-Path -LiteralPath $LauncherPath).ProviderPath
 $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
 $updates=$assembly.GetType('Hamm.Updates',$true)
@@ -235,21 +236,17 @@ try {
     $candidate=Read-TestRelease (New-ReleaseMetadata $bytes $other)
     Assert-UpdateRejected {Invoke-TestStage $candidate $bytes 'wrong-dll'} 'does not match' 'DLL differs from tag'
 
-    # Exercise the real process wrapper with an inert script and a text file
-    # satisfying the path check. No command in this test starts the game.
+    # Use the staged package as-is. The fake game has no install receipt.
     $fake="$sandbox\Game & Tests"
     $null=New-Item -ItemType Directory -Path "$fake\System"
     [IO.File]::WriteAllText("$fake\System\UT2004.exe",'Not an executable')
-    [IO.File]::WriteAllText("$sandbox\Install.ps1",@'
-param($Mode,$Component,$Game)
-if ($Game -cne "$PSScriptRoot\Game & Tests" -or $Component -cne 'Driver') {exit 7}
-if ($Mode -eq 'Status') {Write-Output 'LEGACY';return}
-if ($Mode -eq 'Update') {Write-Output 'Stub update';return}
-exit 8
-'@)
     $run=$installer.GetMethod('Run',$flags)
-    Assert-UpdateTest ($run.Invoke($null,@($sandbox,'Status','Driver',$fake)) -ceq 'LEGACY') 'Status process wrapper'
-    Assert-UpdateTest ($run.Invoke($null,@($sandbox,'Update','Driver',$fake)) -ceq 'Stub update') 'Update process wrapper'
+    Assert-UpdateTest ($run.Invoke($null,@("$sandbox\valid",'Status','Driver',$fake)) -ceq 'NONE') 'Status with staged files only'
+    Assert-UpdateRejected {
+        $run.Invoke($null,@("$sandbox\valid",'Update','Driver',$fake))
+    } 'No driver installation receipt|Close UT2004 and UnrealEd' 'Update rejects unowned game'
+    Assert-UpdateRejected {Invoke-Updater Apply @($fake)} 'No local upgrade available' 'Local update requires an installed driver'
+    Assert-UpdateTest ([IO.Directory]::GetFiles("$fake\System").Length -eq 1) 'No files installed without a receipt'
     Write-Output "Passed $($checks.Count) offline update checks for v$release."
 } finally {
     $actual=(Resolve-Path -LiteralPath $sandbox).ProviderPath

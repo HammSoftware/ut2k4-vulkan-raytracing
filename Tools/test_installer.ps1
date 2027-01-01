@@ -1,5 +1,5 @@
-# Windows PowerShell 5.1. No arguments, game paths, user settings or real
-# executables. All install calls run inside a fresh, synthetic directory.
+# Windows PowerShell 5.1 developer test for the compiled installer engine.
+# No real game paths or executables. Every install uses a synthetic folder.
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
@@ -28,23 +28,73 @@ function Assert-Case([bool]$Condition,[string]$Label) {
     if (!$Condition) { throw "Failed test. $Label" }
     $checks.Add($Label)
 }
+function New-InstallerFixture([switch]$SyntheticAbi) {
+    # Compile a private copy of the same engine as the launcher. Inject the
+    # process probe and fixture DLL pins here only, never into a shipped build.
+    $sources=foreach ($name in 'Lease','InstallIni','InstallAuth','GameBuild','LocalInstall') {
+        $code=[IO.File]::ReadAllText("$project\Launcher\$name.cs")
+        if ($SyntheticAbi) {
+            $code=$code.Replace('EB4EF5B451DA7DB3E4AC7F8242966578F481B98D8453E60768182B9AC54FAC88',(Get-FileHash -LiteralPath $core).Hash)
+            $code=$code.Replace('1047054715E4429EFEF116C0FCD2D05CE9E523CB4A458F540BE4642D39238369',(Get-FileHash -LiteralPath $engine).Hash)
+        }
+        $code
+    }
+    $sources+=@'
+namespace Hamm {
+    // Resolve the unqualified Process type locally so the production
+    // AssertGameClosed method checks a simulated process list.
+    internal sealed class Process : System.IDisposable {
+        public static Process[] GetProcesses() { return new[] {new Process()}; }
+        public string ProcessName { get { return InstallFixture.Probe(); } }
+        public void Dispose() {}
+    }
+    public static class InstallFixture {
+        public static System.Func<string> Probe;
+        public static string Run(string root,string mode,string component,string game,bool reinstall) {
+            return LocalInstall.Run(root,mode,component,game,reinstall);
+        }
+        public static object InspectGame(string game) {
+            var build=LocalInstall.InspectGame(game);
+            return new {build.Compatible,build.Newer,build.Label,build.Advice};
+        }
+        public static string DirectoryId(string path) {
+            using (var folder=UTLocalInstall.Lease.Directory(path)) return folder.Id;
+        }
+        public static string Identity(string path) {
+            using (var file=UTLocalInstall.Lease.Existing(path,false,false)) return file.Id+"/"+file.Sha();
+        }
+    }
+}
+'@
+    $options=[CodeDom.Compiler.CompilerParameters]::new()
+    $options.GenerateInMemory=$true
+    $options.ReferencedAssemblies.AddRange([string[]]@('System.dll','System.Core.dll','System.Security.dll'))
+    $compiler=[Microsoft.CSharp.CSharpCodeProvider]::new()
+    try {
+        $result=$compiler.CompileAssemblyFromSource($options,[string[]]$sources)
+        if ($result.Errors.HasErrors) { throw ($result.Errors -join [Environment]::NewLine) }
+        return $result.CompiledAssembly.GetType('Hamm.InstallFixture',$true)
+    } finally { $compiler.Dispose() }
+}
 function Invoke-SyntheticInstall([string]$Action,[string]$Selection='Lab',[int]$BusyAfter=0,[scriptblock]$BeforeCommit=$null,[switch]$Reinstall) {
-    # Scope the fake process list to this invocation on the synthetic copy.
-    # This exercises both the busy check and its second check before commit.
+    if ($fake -cne "$sandbox\Game Test ä [64]" -or $pkg -cne "$sandbox\Portable Copy") { throw 'Unexpected test target.' }
     $probe=@{Calls=0}
-    function Get-Process {
-        [CmdletBinding()]param([string[]]$Name)
+    $fixture::Probe=[Func[string]]{
         $probe.Calls++
         if ($probe.Calls -eq 3 -and $BeforeCommit) { & $BeforeCommit }
-        if ($BusyAfter -gt 0 -and $probe.Calls -ge $BusyAfter) { [pscustomobject]@{Name='UnrealEd'} }
+        if ($BusyAfter -gt 0 -and $probe.Calls -ge $BusyAfter) {
+            if ($BusyAfter -eq 1) { return 'UT2004-Win64' }
+            return 'unrealed'
+        }
+        return 'explorer'
     }
-    if ($fake -cne "$sandbox\Game Test ä [64]" -or $pkg -cne "$sandbox\Portable Copy") { throw 'Unexpected test target.' }
-    $lines=@(& "$pkg\Install.ps1" -Mode $Action -Component $Selection -Game $fake -Reinstall:$Reinstall)
+    try { $message=$fixture::Run($pkg,$Action,$Selection,$fake,$Reinstall.IsPresent) }
+    finally { $fixture::Probe=$null }
     if ($Action -eq 'Status') {
-        if ($lines.Count -ne 1 -or $lines[0] -cnotmatch '\A(NONE|LEGACY|[0-9]+\.[0-9]+\.[0-9]+)\z') {
+        if (!$message -or $message -cnotmatch '\A(NONE|LEGACY|[0-9]+\.[0-9]+\.[0-9]+)\z') {
             throw 'Status must return exactly one ASCII line.'
         }
-        return $lines[0]
+        return $message
     }
 }
 function Assert-Rejection([scriptblock]$Action,[string]$Expected) {
@@ -62,24 +112,21 @@ function Set-LegacyReceipt([string]$Selection='Driver') {
         [IO.File]::Move($map,$legacyMap)
         if ([IO.File]::Exists($cache)) { [IO.File]::Move($cache,$legacyCache) }
     }
-    $rootLease=[UTLocalInstall.Lease]::Directory($fake)
-    try {
-        $systemLease=[UTLocalInstall.Lease]::Directory($system)
-        try {
-            $entropy=[Text.Encoding]::UTF8.GetBytes("UTLocalInstall-v1|$Selection|$($rootLease.Id)|$($systemLease.Id)")
-            $cipher=[IO.File]::ReadAllBytes($receipt)
-            $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$entropy,'CurrentUser')
-            $text=[Text.Encoding]::ASCII.GetString($plain)
-            if ($Selection -eq 'Lab') {
-                $legacy=$text.Replace('4=','0=').Replace('5=','3=')
-            } else {
-                $legacy=($text.Split(';') | Where-Object { !$_.StartsWith('Version=') }) -join ';'
-            }
-            if ($legacy -ceq $text) { throw 'Fixture already in legacy format.' }
-            $encrypted=[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::ASCII.GetBytes($legacy),$entropy,'CurrentUser')
-            [IO.File]::WriteAllBytes($receipt,$encrypted)
-        } finally { $systemLease.Dispose() }
-    } finally { $rootLease.Dispose() }
+    $entropy=[Text.Encoding]::UTF8.GetBytes("UTLocalInstall-v1|$Selection|$($fixture::DirectoryId($fake))|$($fixture::DirectoryId($system))")
+    $cipher=[IO.File]::ReadAllBytes($receipt)
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$entropy,'CurrentUser')
+    $text=[Text.Encoding]::ASCII.GetString($plain)
+    if ($Selection -eq 'Lab') {
+        $legacy=$text.Replace('4=','0=').Replace('5=','3=')
+    } else {
+        $assets="0=$($fixture::Identity($driver));1=$($fixture::Identity($menu))"
+        $classes='GUIController=Other.MyGui;RenderDevice=AntiDrv.AntiRenderDevice'
+        Assert-Case ($text -ceq "$assets;Version=0.1.0;$classes") 'Driver receipt matches the original DPAPI payload'
+        $legacy="$assets;$classes"
+    }
+    if ($legacy -ceq $text) { throw 'Fixture already in legacy format.' }
+    $encrypted=[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::ASCII.GetBytes($legacy),$entropy,'CurrentUser')
+    [IO.File]::WriteAllBytes($receipt,$encrypted)
 }
 function Test-NoResidue {
     foreach ($path in "$fake\Maps","$fake\Textures",$system) {
@@ -106,7 +153,8 @@ try {
     foreach ($dir in "$pkg\Driver","$pkg\Lab","$pkg\DLSS","$fake\Maps","$fake\Textures",$system,"$sandbox\Private") {
         [void][IO.Directory]::CreateDirectory($dir)
     }
-    [IO.File]::Copy("$project\Install.ps1","$pkg\Install.ps1")
+    Add-Type -AssemblyName System.Security
+    $fixture=New-InstallerFixture
     [IO.File]::WriteAllText("$system\UT2004.exe",'Synthetic test marker only.')
     [IO.File]::WriteAllText("$system\UT2004.ini",'Keep this intact.')
     [IO.File]::WriteAllText("$system\d3d11.dll",'Keep the existing renderer.')
@@ -382,16 +430,55 @@ try {
     $options="$system\VulkanDrv.ini"
     $core="$system\Core.dll"
     $engine="$system\Engine.dll"
+    $buildIni="$system\Build.ini"
+    $supported="[BuildVersion]`r`nLabel=UT2004_v3374_[2026-10-20_19.13]_185bad7f`r`n"
+    $older=$supported.Replace('3374','3369').Replace('185bad7f','12345678')
+    $newer=$supported.Replace('3374','3375').Replace('185bad7f','abcdef12')
+    $build=$fixture::InspectGame($fake)
+    Assert-Case (!$build.Compatible -and $build.Label -and $build.Advice) 'Missing game binaries give an actionable diagnostic'
     [IO.File]::WriteAllText("$pkg\Driver\VulkanDrv.dll",'driver fixture')
     [IO.File]::WriteAllText("$pkg\Driver\VulkanMenu.u",'menu fixture')
     [IO.File]::WriteAllText($core,'dummy Core')
     [IO.File]::WriteAllText($engine,'dummy Engine')
     [IO.File]::WriteAllText($options,'Keep Vulkan preferences.')
+    $build=$fixture::InspectGame($fake)
+    Assert-Case (!$build.Compatible -and !$build.Newer -and $build.Label -match 'unknown') 'Unknown game build without metadata'
+    $gameLog="$system\UT2004.log"
+    [IO.File]::WriteAllText($gameLog,"Init: Version: 3369 (128.29)`r`n")
+    try {
+        $build=$fixture::InspectGame($fake)
+        Assert-Case (!$build.Compatible -and !$build.Newer -and $build.Label -match 'Last run.*3369') 'A game log only identifies the last run'
+    } finally { [IO.File]::Delete($gameLog) }
+    [IO.File]::WriteAllText($buildIni,$supported)
+    $build=$fixture::InspectGame($fake)
+    Assert-Case (!$build.Compatible -and !$build.Newer -and $build.Label -match '3374.*185bad7f' -and
+        $build.Advice) 'A spoofed 3374 Build.ini cannot approve unsupported DLLs'
     Assert-Rejection { Invoke-SyntheticInstall Install Driver } '3374 Win64'
-    $script=[IO.File]::ReadAllText("$pkg\Install.ps1")
-    $script=$script.Replace('EB4EF5B451DA7DB3E4AC7F8242966578F481B98D8453E60768182B9AC54FAC88',(Get-FileHash -LiteralPath $core).Hash)
-    $script=$script.Replace('1047054715E4429EFEF116C0FCD2D05CE9E523CB4A458F540BE4642D39238369',(Get-FileHash -LiteralPath $engine).Hash)
-    [IO.File]::WriteAllText("$pkg\Install.ps1",$script,[Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllText($buildIni,$older)
+    $build=$fixture::InspectGame($fake)
+    Assert-Case (!$build.Compatible -and !$build.Newer -and $build.Label -match '3369' -and
+        $build.Advice -match '3374') 'Recognize 3369 and recommend the supported patch'
+    [IO.File]::WriteAllText($buildIni,$newer)
+    $build=$fixture::InspectGame($fake)
+    Assert-Case (!$build.Compatible -and $build.Newer -and $build.Label -match '3375' -and
+        $build.Advice -match 'compatible driver' -and $build.Advice -notmatch '3374') 'A newer build does not prompt a blind downgrade'
+    [IO.File]::Delete($buildIni)
+    $fixture=New-InstallerFixture -SyntheticAbi
+    $build=$fixture::InspectGame($fake)
+    Assert-Case ($build.Compatible -and $build.Label -match '3374') 'Verified DLLs identify 3374 without Build.ini'
+    [IO.File]::WriteAllText($buildIni,$older)
+    $build=$fixture::InspectGame($fake)
+    Assert-Case ($build.Compatible -and $build.Label -match '3374' -and $build.Label -notmatch '3369') 'Verified DLLs override a stale build label'
+    [IO.File]::WriteAllText($buildIni,$supported)
+    foreach ($binary in $core,$engine) {
+        $bytes=[IO.File]::ReadAllBytes($binary)
+        try {
+            [IO.File]::WriteAllText($binary,'mismatched DLL')
+            Assert-Case (!$fixture::InspectGame($fake).Compatible) "Build detection requires the correct $(Split-Path -Leaf $binary)"
+            Assert-Rejection { Invoke-SyntheticInstall Install Driver } '3374 Win64'
+        } finally { [IO.File]::WriteAllBytes($binary,$bytes) }
+    }
+    [IO.File]::Delete($buildIni)
     Assert-Rejection { Invoke-SyntheticInstall Install Driver } 'Engine.Engine'
     $original=('[Engine.Engine]','RenderDevice=AntiDrv.AntiRenderDevice',';RenderDevice=Other.Comment',
         ' GUIController = "Other.MyGui"  ; äöü','[Editor.EditorEngine]','RenderDevice=Other.OutOfScope',
@@ -400,6 +487,10 @@ try {
     $vulkan=$activated.Replace('AntiDrv.AntiRenderDevice','VulkanDrv.VulkanRenderDevice')
     [IO.File]::WriteAllText($ini,"[Engine.Engine]`r`n"+$original)
     Assert-Rejection { Invoke-SyntheticInstall Install Driver } 'exactly one'
+    [IO.File]::WriteAllText($ini,$original.Replace('[Editor.EditorEngine]',"guicontroller=Other.Duplicate`n[Editor.EditorEngine]"))
+    Assert-Rejection { Invoke-SyntheticInstall Install Driver } 'duplicate setting'
+    Assert-Case (![IO.File]::Exists($driver) -and ![IO.File]::Exists($driverState) -and
+        (Test-NoResidue)) 'Duplicate setting rejected before any changes'
     $ansi=[Text.Encoding]::GetEncoding(1252)
     [IO.File]::WriteAllText($ini,$original,$ansi)
     Assert-Rejection { Invoke-SyntheticInstall Update Lab } 'Driver only'
@@ -570,6 +661,15 @@ try {
         Invoke-SyntheticInstall Uninstall Driver
         Assert-Case ((Get-FileHash -LiteralPath $ini).Hash -ceq $before) "Byte-exact INI $($encoding.WebName)"
     }
+    $mixed=$original.Replace('GUIController','guiController').Replace('Engine.Engine','ENGINE.engine').Replace("`r`n","`n")
+    $utf8=[Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText($ini,$mixed,$utf8)
+    $before=(Get-FileHash -LiteralPath $ini).Hash
+    Invoke-SyntheticInstall Install Driver
+    Assert-Case ([IO.File]::ReadAllText($ini,$utf8) -ceq $mixed.Replace('Other.MyGui','VulkanMenu.MenuController')) 'Mixed-case INI keys with bare LF'
+    Invoke-SyntheticInstall Uninstall Driver
+    Assert-Case ((Get-FileHash -LiteralPath $ini).Hash -ceq $before) 'Byte-exact UTF-8 without BOM'
+    [IO.File]::WriteAllText($ini,$original,$ansi)
     Invoke-SyntheticInstall Install Driver
     $foreign=$activated.Replace('AntiDrv.AntiRenderDevice','Other.MyRenderer').Replace('VulkanMenu.MenuController','Other.NewMenu')
     [IO.File]::WriteAllText($ini,$foreign,$ansi)

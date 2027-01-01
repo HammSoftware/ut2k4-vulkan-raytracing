@@ -45,6 +45,8 @@ namespace Hamm {
 
         internal const string Repository="https://github.com/HammSoftware/ut2k4-vulkan-raytracing";
         internal const string Website="https://www.hamm-software.com";
+        internal const string Patches="https://github.com/OldUnreal/UT2004Patches/releases";
+        internal const string SupportedPatch=Patches+"/tag/3374-rc3";
 
         void AddLink(string label,string url,int x,int y,int width) {
             var link=new LinkLabel {
@@ -57,6 +59,28 @@ namespace Hamm {
                 catch(Exception e) { MessageBox.Show(this,e.Message,"Could not open link",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
             };
             Controls.Add(link);
+        }
+
+        internal static PanelDialog PatchInfo(GameBuild build,float scale,Icon icon) {
+            var f=new PanelDialog("UT2004 patch information",620,390,scale,icon);
+            f.linkFont=new Font("Segoe UI Semibold",15*scale,GraphicsUnit.Pixel);
+            bool newer=build!=null && build.Newer;
+            f.AddLink("Vulkan for UT2K4 driver releases",Repository+"/releases",45,newer?181:261,517);
+            f.AddLink("OldUnreal 3374 RC3  ·  Windows patch and release notes",SupportedPatch,45,newer?261:181,517);
+            f.AddLink("All OldUnreal patches for UT2004",Patches,45,221,517);
+            f.Paint+=delegate(object sender,PaintEventArgs e) {
+                var g=e.Graphics;
+                Ink.Label(g,"UT2004 compatibility",27,16,566,38,24,Ink.White,true);
+                Ink.Label(g,build==null?"Select a game folder to check your version.":build.Label,
+                    28,60,566,26,16,build==null?Ink.Grey:build.Compatible?Ink.Mint:Ink.Hint,true);
+                Ink.Label(g,"Required for this driver  ·  OldUnreal 3374 RC3 for Windows  ·  185bad7f",
+                    28,91,566,27,15,Ink.Grey);
+                Ink.Label(g,build==null?"Open a release page below to find the Windows ZIP.":build.Advice,
+                    28,122,566,27,15,Ink.White);
+                Ink.Box(g,27,168,566,136,10,Ink.Card,Ink.Line);
+                Ink.Label(g,"Links open in your browser.",28,324,385,40,14,Ink.Grey);
+            };
+            return f;
         }
 
         internal static PanelDialog Reader(float scale,Icon icon) {

@@ -107,7 +107,7 @@ def check_layout(main, controls):
     # independently when the test machine uses fractional DPI scaling.
     expected = [
         ('Check for updates', 574, 28, 186, 40), ('About', 772, 28, 97, 40),
-        ('Browse…', 711, 120, 158, 46)]
+        ('Patch info', 711, 84, 158, 30), ('Browse…', 711, 120, 158, 46)]
     for y in (219, 335, 451):
         expected.extend([('Install', 554, y, 137, 43), ('Uninstall', 703, y, 146, 43)])
     expected.extend([('Launch Lab', 410, 451, 132, 43),
@@ -270,7 +270,7 @@ def check_reader(name, fields, rich):
 
 
 # On a noninteractive station WinForms throws InvalidOperationException
-# from ShowDialog. Load the two actual forms from the same installer and
+# from ShowDialog. Load the actual forms from the same installer and
 # show them modelessly instead, without changing its code or visibility flags.
 DIALOG_HOST = r"""
 $ErrorActionPreference='Stop'
@@ -286,13 +286,20 @@ $icon=[Drawing.Icon]::ExtractAssociatedIcon($exe)
 $flags=[Reflection.BindingFlags]'Public,NonPublic,Static'
 $about=$panel.GetMethod('About',$flags).Invoke($null,@([single]1,$icon))
 $reader=$panel.GetMethod('Reader',$flags).Invoke($null,@([single]1,$icon))
+$patch=$panel.GetMethod('PatchInfo',$flags).Invoke($null,@($null,[single]1,$icon))
 $reader.add_FormClosed({ $about.Enabled=$true })
-$about.add_Shown({ $reader.Owner=$about; $reader.Show(); $about.Enabled=$false })
+$about.add_Shown({ $reader.Owner=$about; $reader.Show(); $about.Enabled=$false; $patch.Show() })
 [Windows.Forms.Application]::Run($about)
 """
 
 
 def check_dialogs(name, proc, desk, main):
+    info, fields = wait_dialog(name, proc, desk, 'UT2004 patch information')
+    expected_links = {'OldUnreal 3374 RC3  ·  Windows patch and release notes',
+                      'All OldUnreal patches for UT2004', 'Vulkan for UT2K4 driver releases'}
+    if not expected_links.issubset({title for _, title, _ in fields}):
+        raise RuntimeError('Missing UT2004 or renderer patch links')
+    command(name, info, button(fields, 'Close'))
     about, items = wait_dialog(name, proc, desk, 'About')
     readme, fields = wait_dialog(name, proc, desk, 'Readme')
     links = {'www.hamm-software.com', 'HammSoftware/ut2k4-vulkan-raytracing'}
@@ -352,7 +359,7 @@ def worker(exe, online, target):
     with mmap.mmap(-1, 65536, tagname=target[1]) as report, redirect_stdout(io.StringIO()) as log:
         try:
             check_window(exe, online, target, desk)
-            print('Fixed frame, button bounds, modeless About links, Readme selection, '
+            print('Fixed frame, button bounds, UT2004 patch links, modeless About links, Readme selection, '
                   'scrolling and exit checked on a private station.')
         except Exception:
             traceback.print_exc(file=log)
@@ -409,7 +416,7 @@ def check_window(exe, online, name, desk):
                 stable = 0
                 continue
             buttons = sorted(t for _, t, cls in controls if '.BUTTON.' in cls.upper())
-            expected = ['About','Browse…','Refresh','View log','Launch game','Launch Lab','Check for updates']
+            expected = ['About','Patch info','Browse…','Refresh','View log','Launch game','Launch Lab','Check for updates']
             expected += ['Uninstall'] * 3 + ['Update' if 'Update' in buttons else 'Install',
                                              'Install', 'Upgrade' if 'Upgrade' in buttons else 'Install']
             if buttons != sorted(expected):
@@ -418,6 +425,7 @@ def check_window(exe, online, name, desk):
             stable += 1
             if stable >= 10:
                 check_layout(main, controls)
+                button(controls, 'Patch info')
                 if online:
                     check_updates(name, proc, desk, main, controls)
                 button(controls, 'About')

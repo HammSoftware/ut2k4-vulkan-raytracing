@@ -14,7 +14,7 @@ using System.Windows.Forms;
 
 namespace Hamm {
     // All changes to the game, including local and online upgrades, use the
-    // bundled installer's ownership checks and rollback. No remote script runs.
+    // same local transaction and ownership checks.
     internal static class Updates {
         const string Repo="HammSoftware/ut2k4-vulkan-raytracing";
         const string Api="https://api.github.com/repos/"+Repo+"/releases/latest";
@@ -25,11 +25,7 @@ namespace Hamm {
         internal static readonly string VersionText=Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 
         internal static Version Parse(string input) {
-            Version v;
-            if(input==null || !Regex.IsMatch(input,@"\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z") ||
-               !Version.TryParse(input,out v) || v.Major>65534 || v.Minor>65534 || v.Build>65534)
-                throw new InvalidDataException("Invalid release version.");
-            return v;
+            return LocalInstall.ParseVersion(input,"Invalid release version.");
         }
         internal static bool CanUpdate(string installed) {
             return installed=="LEGACY" || (installed!="NONE" && Parse(installed)<Parse(VersionText));
@@ -77,7 +73,7 @@ namespace Hamm {
             if(found==null)throw new InvalidDataException("The release does not contain "+file+".");
             return found;
         }
-        // Only two fixed paths are copied. The tagged version and binary
+        // Only three fixed paths are copied. The tagged version and binary
         // metadata must match even when the ZIP itself passed the digest check.
         internal static void Stage(Asset a,byte[] content,string directory) {
             using(var sha=SHA256.Create()){
@@ -119,12 +115,11 @@ namespace Hamm {
             Directory.CreateDirectory(driver);
             try {
                 Stage(release,data,dir);
-                File.Copy(Path.Combine(Root,"Install.ps1"),Path.Combine(dir,"Install.ps1"));
                 Installer.Run(dir,"Update","Driver",game);
                 if(Installed(game)!=release.Version)throw new IOException("Unable to confirm the installed driver version.");
             } finally {
                 try {
-                    foreach(var file in new[]{"Install.ps1","VERSION",@"Driver\VulkanDrv.dll",@"Driver\VulkanMenu.u"})
+                    foreach(var file in new[]{"VERSION",@"Driver\VulkanDrv.dll",@"Driver\VulkanMenu.u"})
                         File.Delete(Path.Combine(dir,file));
                     Directory.Delete(driver); Directory.Delete(dir);
                 } catch(IOException) {} catch(UnauthorizedAccessException) {}
@@ -196,6 +191,14 @@ namespace Hamm {
                 }
                 var release=ReadRelease(Encoding.UTF8.GetString(json));
                 var latest=Parse(release.Version);
+                if(!String.IsNullOrEmpty(game)) {
+                    var build=await Task.Run(()=>LocalInstall.InspectGame(game));
+                    if(!build.Compatible) {
+                        Notice(parent,"Latest driver: v"+release.Version+".\n\n"+build.Label+"\n"+build.Advice+
+                            "\nOpen Patch info for download links.");
+                        return;
+                    }
+                }
                 if(installed=="NONE"){
                     Notice(parent,"Latest release: v"+release.Version+".\nInstall the driver from a local package first.");
                     return;

@@ -14,24 +14,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
+      ARCHIVE: Vulkan-for-UT2K4-${{ github.ref_name }}-Win64.zip
     steps:
-      - name: Verify the staged archive against the tagged checksum and publish
+      - name: Fetch the public tag and staged package
         shell: bash
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          read_file() {
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$1?ref=$2"
-          }
-          test "v$(read_file VERSION "$GITHUB_SHA")" = "$TAG"
-          asset="Vulkan-for-UT2K4-$TAG-Win64.zip"
-          read_file "releases/$TAG.md" "$GITHUB_SHA" > notes.md
-          read_file "releases/$TAG.sha256" "$GITHUB_SHA" > SHA256SUMS.txt
-          read_file "$asset" "release-assets%2F$TAG" > "$asset"
-          sha256sum "$asset" | cmp - SHA256SUMS.txt
-          unzip -tq "$asset"
-          gh release create "$TAG" "$asset" SHA256SUMS.txt --verify-tag \
+          git init -q
+          git fetch --no-tags --depth=1 "https://github.com/$GH_REPO.git" \
+            "refs/tags/$TAG:refs/tags/$TAG" \
+            "refs/heads/release-assets/$TAG:refs/remotes/origin/staged"
+          test "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA"
+          test "v$(git show "$GITHUB_SHA:VERSION")" = "$TAG"
+      - name: Check the release notes, tagged SHA-256 and archive integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show "$GITHUB_SHA:releases/$TAG.md" > notes.md
+          test -s notes.md
+          git show "$GITHUB_SHA:releases/$TAG.sha256" > SHA256SUMS.txt
+          git show "refs/remotes/origin/staged:$ARCHIVE" > "$ARCHIVE"
+          sha256sum "$ARCHIVE" | cmp - SHA256SUMS.txt
+          unzip -tq "$ARCHIVE"
+      - name: Publish the verified ZIP and checksum
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$ARCHIVE" SHA256SUMS.txt --repo "$GH_REPO" --verify-tag \
             --title "Vulkan for UT2K4 ${TAG#v}" --notes-file notes.md --latest

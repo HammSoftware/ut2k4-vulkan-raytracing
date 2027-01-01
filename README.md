@@ -2,7 +2,7 @@
 
 **A native Vulkan renderer for Unreal Tournament 2004.** Select Vulkan in the game's Display menu to add ray-traced reflections, indirect lighting, contact shadows and NVIDIA DLSS to the maps you already play.
 
-[Download 0.1.1 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.1/Vulkan-for-UT2K4-v0.1.1-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
+[Download 0.1.2 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.2/Vulkan-for-UT2K4-v0.1.2-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
 
 ![Two UT2004 fighters in the mirror chamber at DM-VulkanLab](docs/screenshots/vulkan-lab.png)
 
@@ -26,17 +26,20 @@ With reflections on, the Classic Sniper Rifle also shows the aiming point in the
 - **A GPU and driver with Vulkan 1.3**, dynamic rendering and swapchain support. Install a current graphics driver and check its Vulkan support.
 - **NVIDIA GeForce RTX** for supported ray-traced reflections, RTGI and RTAO in this release. We plan to test and support AMD and Intel GPUs for Vulkan and ray tracing in future releases.
 - **NVIDIA DLSS runtime** for DLSS and DLAA. The installer includes it as an optional component. GeForce RTX 20 series and newer support Super Resolution and DLAA. Frame Generation requires RTX 40 series or newer for 2× and RTX 50 series for 4×. The menu shows the modes reported by your driver and runtime. [NVIDIA DLSS compatibility](https://www.nvidia.com/en-us/geforce/technologies/dlss/)
-- **.NET Framework 4.8**, Windows PowerShell 5.1 and write access to the game folder for installation.
+- **.NET Framework 4.8** and write access to the game folder for installation.
 
 ## Install and start
 
-1. Close UT2004 and UnrealEd. Extract the entire [release ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/latest) outside your game folder.
+This build installs, checks, updates and removes files directly in **Vulkan for UT2K4.exe**. It requires no PowerShell scripts or changes to your script execution policy.
+
+1. Close UT2004 and UnrealEd. Extract the entire ZIP into a new folder outside your game folder.
 2. Run **Vulkan for UT2K4.exe**. Confirm the detected folder or use **Browse** to select `System\UT2004.exe`.
-3. Click **Install** next to **Vulkan driver**. Install **NVIDIA DLSS runtime** and **Test map** if you want to use those features.
+3. Check the game version above the folder. **Patch info** links to the supported [OldUnreal 3374 RC3 Windows patch](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3) and driver releases. If you have a newer game build, check for a compatible driver before changing your game. After patching, click **Refresh**.
+4. Once the game shows **Compatible**, click **Install** next to **Vulkan driver**. Install **NVIDIA DLSS runtime** and **Test map** if you want to use those features.
 
 ![The installer showing the Vulkan driver, NVIDIA runtime and Test map as separate options](docs/screenshots/installer.png)
 
-Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.1** and confirm the restart.
+Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.2** and confirm the restart.
 
 ![Selecting the Vulkan renderer in the UT2004 Display menu](docs/screenshots/display.png)
 
@@ -78,6 +81,8 @@ Six test rooms share a central corridor. Start at **02 Mirror** and switch refle
 
 ## Update or uninstall
 
+The original 0.1.0 and 0.1.1 launchers use PowerShell. To switch to the new installer, extract the full new package once and run its EXE. You can keep your existing driver installation. The old launcher's update button only updates the driver and menu.
+
 **About** shows the installer version. The **Vulkan driver** row shows the installed version. Enter `VULKANVERSION` in the game console to check which driver is loaded.
 
 Close UT2004 and UnrealEd, then use **Check for updates** or **Update** in a newer package. The app asks before downloading. Updates replace the driver and the menu together. They preserve your renderer selection, installer, test map and NVIDIA runtime.
@@ -88,13 +93,13 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 ## Known limits and feedback
 
-This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.1/RayTracing/README.md) for details.
+This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.2/RayTracing/README.md) for details.
 
 The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004.ini`. This can conflict with other menu mods. Uninstall restores the previous controller and renderer if the Vulkan entries are still selected.
 
 **Found a bug or have a suggestion?** Please send [ut2k4@hamm-software.com](mailto:ut2k4@hamm-software.com) a screenshot, the map name, your GPU and driver version, your Vulkan settings and the steps to reproduce it.
 
-Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the output of `Get-FileHash .\Vulkan-for-UT2K4-v0.1.1-Win64.zip -Algorithm SHA256` in PowerShell with the published `SHA256SUMS.txt` before extracting the archive.
+Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the ZIP's SHA-256 checksum with the published `SHA256SUMS.txt` before extracting the archive.
 
 Provided as is, without warranty of completeness, compatibility or correct operation. Project code is available under the [Mozilla Public License 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.md) for the UrGLDrv adapter, NVIDIA runtime and other dependencies.
 

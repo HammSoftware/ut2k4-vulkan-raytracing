@@ -64,8 +64,9 @@ $attrs=Join-Path $out 'Version.cs'
 "@,[Text.Encoding]::ASCII)
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warn:4 `
     "/resource:$PSScriptRoot\..\README.md,README.md" "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" `
-    /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
+    /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Security.dll `
     /reference:System.IO.Compression.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll `
+    "$PSScriptRoot\LocalInstall.cs" "$PSScriptRoot\GameBuild.cs" "$PSScriptRoot\Lease.cs" "$PSScriptRoot\InstallIni.cs" "$PSScriptRoot\InstallAuth.cs" `
     "$attrs" "$PSScriptRoot\Updates.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Controls.cs" "$PSScriptRoot\Dialogs.cs" "$PSScriptRoot\ReadmeView.cs" "$PSScriptRoot\Launcher.cs"
 if ($LASTEXITCODE) {throw 'Installer compilation failed.'}
 & python.exe -B "$PSScriptRoot\test_startup.py" --selftest $exe

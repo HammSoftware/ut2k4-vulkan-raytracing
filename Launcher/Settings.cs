@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -29,30 +28,32 @@ namespace Hamm {
             };
         }
 
-        // Fast display hints only. Install.ps1 verifies file identities, signatures and ownership.
+        // Fast display hints only. LocalInstall verifies identities, signatures and ownership.
         internal void Inspect(string root,string game,Func<string,bool> exists) {
             int found=0;
-            bool available=Id!="Driver" || exists(Path.Combine(root,"VERSION"));
-            bool script=exists(Path.Combine(root,"Install.ps1"));
+            Available=Id!="Driver" || exists(Path.Combine(root,"VERSION"));
             foreach(string relative in files) {
                 if(game!="" && exists(Path.Combine(game,relative)))found++;
-                available &= exists(Path.Combine(root,Id,Path.GetFileName(relative)));
+                Available &= exists(Path.Combine(root,Id,Path.GetFileName(relative)));
             }
             Present=found==files.Length;
             Owned=game!="" && exists(Path.Combine(game,"System",".ut2004-option-"+Id+".dat"));
             LegacyLab=Id=="Lab" && Owned && !exists(Path.Combine(game,files[0])) &&
                       exists(Path.Combine(game,@"Maps\DM-HammLab.ut2"));
-            Available=script && available;
             CanInstall=Available && game!="" && !Present;
-            CanRemove=script && Owned;
-            State=game==""?"Select a game folder":!script?"Installer script missing":
+            CanRemove=Owned;
+            State=game==""?"Select a game folder":
                 Present?(Owned?"Installed":"Already present · Unmanaged"):
-                !available?"Package files missing":LegacyLab?"DM-HammLab installed. Upgrade available.":
+                !Available?"Package files missing":LegacyLab?"DM-HammLab installed. Upgrade available.":
                 found>0||Owned?"Incomplete installation":"Not installed";
         }
     }
 
     static class Installer {
+        // A background status check can still hold file handles when the
+        // user clicks Update or Uninstall. Queue those operations in-process.
+        static readonly object transaction=new object();
+
         internal static bool NonEmpty(string path) {
             try { var file=new FileInfo(path); return file.Exists && file.Length>0; }
             catch(IOException) {return false;}
@@ -121,39 +122,14 @@ namespace Hamm {
             };
         }
 
-        internal static ProcessStartInfo Command(string root,string mode,string component,string game) {
-            if(mode!="Install" && mode!="Uninstall" && !(component=="Driver" && (mode=="Status" || mode=="Update")))
-                throw new ArgumentOutOfRangeException("mode");
-            if(component!="Driver" && component!="Lab" && component!="DLSS")throw new ArgumentOutOfRangeException("component");
-            if(String.IsNullOrWhiteSpace(game) || !Regex.IsMatch(game,@"^[A-Za-z]:\\") ||
-                game.IndexOfAny(new[]{'"','\r','\n','\0'})>=0 || game.EndsWith("\\"))
-                throw new ArgumentException("Invalid game folder.");
-            var script=Path.Combine(root,"Install.ps1");
-            return new ProcessStartInfo {
-                FileName=Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                Arguments="-NoProfile -File \""+script+"\" -Mode "+mode+" -Component "+component+" -Game \""+game+"\"",
-                WorkingDirectory=root,
-                CreateNoWindow=true, WindowStyle=ProcessWindowStyle.Hidden, UseShellExecute=false,
-                RedirectStandardOutput=true, RedirectStandardError=true,
-                StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8
-            };
-        }
-
         internal static string Apply(string root,bool remove,string component,string game) {
             return Run(root,remove?"Uninstall":"Install",component,game);
         }
 
         internal static string Run(string root,string mode,string component,string game) {
-            if(GameRoot(game)!=game || game=="")throw new IOException("Please select the game folder again.");
-            if(!NonEmpty(Path.Combine(root,"Install.ps1")))throw new FileNotFoundException("Install.ps1 is missing from the package.");
-            using(var p=new Process {StartInfo=Command(root,mode,component,game)}) {
-                p.Start();
-                var stdout=p.StandardOutput.ReadToEndAsync();
-                var stderr=p.StandardError.ReadToEndAsync();
-                p.WaitForExit();
-                var message=(stdout.Result+"\n"+stderr.Result).Trim();
-                if(p.ExitCode!=0)throw new IOException(message.Length>0?message:"Installer exit code "+p.ExitCode);
-                return message;
+            lock(transaction) {
+                if(GameRoot(game)!=game || game=="")throw new IOException("Please select the game folder again.");
+                return LocalInstall.Run(root,mode,component,game,false);
             }
         }
 
@@ -171,21 +147,18 @@ namespace Hamm {
                LabReady(game,file=>file.EndsWith(".ut2")) || LabReady(game,file=>file.EndsWith(".utx")))return 27;
             var items=Component.List();
             if(items.Length!=3 || items[0].Id!="Driver" || items[1].Id!="DLSS" || items[2].Id!="Lab")return 8;
+            var package=new HashSet<string>{
+                root+@"\VERSION",root+@"\Driver\VulkanDrv.dll",root+@"\Driver\VulkanMenu.u",
+                root+@"\DLSS\nvngx_dlss.dll",root+@"\DLSS\nvngx_dlssg.dll",
+                root+@"\Lab\DM-VulkanLab.ut2",root+@"\Lab\HammLabMaterials.utx",root+@"\Lab\HammRoute.u"
+            };
             foreach(var item in items) {
-                foreach(string mode in new[]{"Install","Uninstall","Update","Status"}) {
-                    if(item.Id!="Driver" && (mode=="Status" || mode=="Update")) {
-                        try { Command(root,mode,item.Id,game); return 19; }
-                        catch(ArgumentOutOfRangeException) {continue;}
-                    }
-                    var cmd=Command(root,mode,item.Id,game);
-                    if(cmd.UseShellExecute || !cmd.CreateNoWindow || !cmd.RedirectStandardError ||
-                       cmd.Arguments!="-NoProfile -File \""+root+@"\Install.ps1"" -Mode "+mode+
-                            " -Component "+item.Id+" -Game \""+game+"\"")return 2;
-                }
                 item.Inspect(root,"",file=>true);
                 if(item.CanInstall || item.CanRemove)return 3;
-                item.Inspect(root,game,file=>file.StartsWith(root));
+                item.Inspect(root,game,package.Contains);
                 if(!item.CanInstall || item.CanRemove || item.Present)return 4;
+                item.Inspect(root,game,file=>file.StartsWith(game));
+                if(item.Available || item.CanInstall || !item.CanRemove)return 19;
                 item.Inspect(root,game,file=>!file.EndsWith(".dat"));
                 if(item.CanInstall || item.CanRemove || !item.Present)return 5;
                 item.Inspect(root,game,file=>true);
@@ -197,8 +170,7 @@ namespace Hamm {
             if(!lab.LegacyLab || !lab.CanInstall || !lab.CanRemove || lab.Present)return 24;
             lab.Inspect(root,game,path=>path!=game+@"\Maps\DM-HammLab.ut2");
             if(lab.LegacyLab || lab.CanInstall || !lab.CanRemove || !lab.Present)return 25;
-            var inventory=new HashSet<string>{
-                root+@"\Install.ps1",root+@"\VERSION",root+@"\Driver\VulkanDrv.dll",root+@"\Driver\VulkanMenu.u",
+            var inventory=new HashSet<string>(package){
                 game+@"\System\VulkanDrv.dll",game+@"\System\.ut2004-option-Driver.dat"
             };
             driver.Inspect(root,game,inventory.Contains);

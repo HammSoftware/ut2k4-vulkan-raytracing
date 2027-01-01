@@ -146,7 +146,18 @@ The installer sets `GUIController=VulkanMenu.MenuController` in the `[Engine.Eng
 
 The Vulkan tab uses `VULKANMENU STATUS 3` and `VULKANMENU APPLY 3 <SR> <FG> <GI> <AO> <reflections> <bounces>`. The driver validates requested features against device capabilities and saves successful selections to `System\VulkanDrv.ini`. The bounce limit is 1 through 4. Version 1 and 2 profiles default to two bounces. Version 1 enables reflections on compatible hardware. See [MenuProtocol.h](Native/Menu/MenuProtocol.h) for the protocol and [VulkanPanel.uc](Native/Menu/VulkanMenu/Classes/VulkanPanel.uc) for the controls.
 
-[Hamm Software](https://www.hamm-software.com) and the project URL appear in **About**. The build takes the installer and DLL versions from `VERSION`. Driver installation records the release, original controller and renderer, file identities and hashes in a per-user Windows DPAPI receipt. `Install.ps1 -Mode Status -Component Driver -Game $game` verifies the installed files and returns `NONE`, `LEGACY` or `x.y.z`. A verified legacy installation can upgrade to 0.1.0 or later. A versioned installation requires a strictly newer release for a normal update. To test a different local build of the exact same version, use `Install.ps1 -Mode Update -Component Driver -Reinstall -Game $game`. The same ownership checks and rollback apply. Both INI files retain their current settings.
+[Hamm Software](https://www.hamm-software.com) and the project URL appear in **About**. The build takes the installer and DLL versions from `VERSION`. The EXE includes the [installation transaction](Launcher/LocalInstall.cs). The GUI, driver updater and command line run it in process. Windows PowerShell is only needed for development tasks such as building and testing.
+
+Driver installation records the release, original controller and renderer, file identities and hashes in a per-user Windows DPAPI receipt. Receipts from the original installer remain valid. A verified legacy installation can upgrade to 0.1.0 or later. A versioned installation requires a strictly newer release for a normal update.
+
+For automation, run the packaged `Vulkan for UT2K4.exe` with the arguments below and capture stdout and stderr. An exit code of zero means success. Use an absolute game directory. The EXE always reads package assets from its own directory.
+
+```text
+-Mode Status -Component Driver -Game "D:\Games\UT2004"
+-Mode Update -Component Driver -Game "D:\Games\UT2004" -Reinstall
+```
+
+Status verifies both driver files and returns `NONE`, `LEGACY` or `x.y.z`. The second command explicitly replaces a local build with another build of the exact same version. Both INI files retain their current settings. The same ownership checks and rollback apply. Use `-Mode Install` or `-Mode Uninstall` with `-Component Driver`, `-Component Lab` or `-Component DLSS` to manage an individual component.
 
 ## Targeted checks
 

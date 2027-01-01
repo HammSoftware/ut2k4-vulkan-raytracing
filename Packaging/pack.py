@@ -37,7 +37,6 @@ FILES = {
     'LICENSE': 'LICENSE',
     'THIRD-PARTY-NOTICES.md': 'THIRD-PARTY-NOTICES.md',
     'README.md': 'README.md',
-    'Install.ps1': 'Install.ps1',
     'Driver/VulkanDrv.dll': 'build/Native/VulkanDrv.dll',
     'Driver/VulkanMenu.u': 'Native/Menu/System/VulkanMenu.u',
     'DLSS/nvngx_dlss.dll': 'external/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll',
@@ -69,7 +68,7 @@ src/gl/sidecar_pbr.cpp
 src/gl/urgl_config.h
 """.split()
 PROJECT_SOURCES = """
-VERSION LICENSE THIRD-PARTY-NOTICES.md README.md DEVELOPMENT.md Build.ps1 Install.ps1
+VERSION LICENSE THIRD-PARTY-NOTICES.md README.md DEVELOPMENT.md Build.ps1
 .gitignore .gitattributes
 Benchmark/Map/build.txt Benchmark/Map/DM-VulkanLab.t3d Benchmark/Map/generate.py Benchmark/Map/loadout.py Benchmark/Map/navigation.py
 Benchmark/Map/preview.py Benchmark/Map/Preview.bmp
@@ -81,6 +80,7 @@ Benchmark/Route/HammRoute/Classes/Eye.uc Benchmark/Route/HammRoute/Classes/Run.u
 Benchmark/Route/HammRoute/Classes/Stills.uc
 Launcher/build.ps1 Launcher/Controls.cs Launcher/Dialogs.cs Launcher/ReadmeView.cs Launcher/Hamm.manifest
 Launcher/Launcher.cs Launcher/Preview.cs Launcher/preview.ps1 Launcher/preview.py
+Launcher/LocalInstall.cs Launcher/Lease.cs Launcher/InstallIni.cs Launcher/InstallAuth.cs Launcher/GameBuild.cs
 Launcher/Settings.cs Launcher/test_startup.py Launcher/test_updates.ps1 Launcher/Updates.cs
 Core/effects.inl DLSS/extensions.inl DLSS/resolve.inl DLSS/generation.inl Lighting/lighting.comp Lighting/ammo.glsl Lighting/glow.glsl Lighting/fireflies.glsl
 RayTracing/query.inl RayTracing/reflections.glsl RayTracing/rays.comp RayTracing/README.md
@@ -224,6 +224,11 @@ def bridge_files():
 
 def verify_metadata():
     """Read Windows version resources without loading the game or its DLL."""
+    # A previous build of the same version still depended on a separate script.
+    launcher = (ROOT / FILES[FOLDER + '.exe']).read_bytes()
+    if b'LocalInstall\0' not in launcher or b'GameBuild\0' not in launcher or any(
+            name.encode('utf-16le') in launcher.lower() for name in ('install.ps1', 'powershell.exe', 'pwsh.exe')):
+        raise ValueError('Rebuild the installer with the built-in installation and game checks.')
     script = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)

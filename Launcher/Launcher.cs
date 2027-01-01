@@ -21,7 +21,8 @@ namespace Hamm {
         readonly ToolTip tip=new ToolTip();
         readonly Component[] components=Component.List();
         readonly Tile[] install,remove;
-        readonly Tile browse,refresh,launch,launchLab,checkUpdates;
+        readonly Tile browse,refresh,launch,launchLab,checkUpdates,patchInfo;
+        GameBuild gameBuild;
         string status="", log="", game="";
         bool error,busy,localUpgrade,unverified;
         int inspection;
@@ -45,6 +46,10 @@ namespace Hamm {
             ButtonAt("About",772,28,97,40,delegate {
                 using(var dialog=PanelDialog.About(zoom,Icon))dialog.ShowDialog(this);
             },"header");
+            patchInfo=ButtonAt("Patch info",711,84,158,30,delegate {
+                using(var dialog=PanelDialog.PatchInfo(gameBuild,zoom,Icon))dialog.ShowDialog(this);
+            });
+            tip.SetToolTip(patchInfo,"Check your UT2004 version and find the supported OldUnreal patch.");
             location.BorderStyle=BorderStyle.None;
             location.BackColor=Ink.Card;
             location.ForeColor=Ink.White;
@@ -173,14 +178,14 @@ namespace Hamm {
             if(busy)return;
             RefreshInstallation();
             if(game=="")Report(@"Select the folder containing System\UT2004.exe.",true);
-            else if(!Installer.NonEmpty(Path.Combine(root,"Install.ps1")))
-                Report("Install.ps1 is missing. Extract the complete package.",true);
             else Report("Close UT2004 and UnrealEd before making changes.",false);
         }
 
         void UpdateButtons() {
             location.ReadOnly=busy;
             browse.Enabled=refresh.Enabled=checkUpdates.Enabled=!busy;
+            patchInfo.Enabled=!busy && (game=="" || gameBuild!=null);
+            patchInfo.AccessibleDescription=gameBuild==null?"UT2004 patch requirements":gameBuild.Label+". "+gameBuild.Advice;
             launch.Enabled=!busy && game!="";
             launchLab.Enabled=!busy && Installer.LabReady(game,Installer.NonEmpty);
             for(int i=0;i<components.Length;i++) {
@@ -188,7 +193,8 @@ namespace Hamm {
                 bool upgrade=item.Id=="Driver" && localUpgrade;
                 install[i].Text=upgrade?"Update":item.LegacyLab?"Upgrade":"Install";
                 install[i].AccessibleName=install[i].Text+" "+item.Title;
-                install[i].Enabled=!busy && (item.CanInstall || upgrade);
+                bool compatible=item.Id!="Driver" || (gameBuild!=null && gameBuild.Compatible);
+                install[i].Enabled=!busy && compatible && (item.CanInstall || upgrade);
                 remove[i].Enabled=!busy && item.CanRemove;
                 install[i].AccessibleDescription=remove[i].AccessibleDescription=
                     (item.Id=="Driver"?"Experimental. ":"")+item.Description+" "+item.State;
@@ -212,22 +218,30 @@ namespace Hamm {
             if(busy || IsDisposed)return;
             int request=++inspection;
             string target=game=Installer.GameRoot(location.Text);
+            gameBuild=null;
             localUpgrade=unverified=false;
             foreach(var item in components)item.Inspect(root,target,Installer.NonEmpty);
             var driver=components[0];
             bool inspect=Visible && driver.Present && driver.CanRemove;
             if(inspect)driver.State="Checking installed version…";
             UpdateButtons();
-            if(!inspect)return;
+            if(!Visible || target=="")return;
             try {
-                // A user can still edit the path while the read-only status check runs.
+                // Discard results from a previous path if the user browses or types again.
                 await Task.Delay(200);
                 if(request!=inspection || IsDisposed)return;
+                var build=await Task.Run(()=>LocalInstall.InspectGame(target));
+                if(request!=inspection || IsDisposed)return;
+                gameBuild=build;
+                if(!build.Compatible && !error)Report("Open Patch info to check UT2004 compatibility.",true);
+                UpdateButtons();
+                if(!inspect)return;
                 string result=await Task.Run(()=>Updates.Installed(target));
                 if(request!=inspection || IsDisposed)return;
                 DisplayVersion(driver,result);
             } catch(Exception ex) {
                 if(request!=inspection || IsDisposed)return;
+                if(gameBuild==null)gameBuild=new GameBuild("UT2004  ·  Check failed","Check the game folder, then click Refresh.");
                 unverified=true;
                 driver.State="Could not verify installation · See log";
                 log+=Environment.NewLine+"Driver version check failed. "+ex.Message;
@@ -238,6 +252,7 @@ namespace Hamm {
         async void Apply(Component item,bool uninstall) {
             if(busy)return;
             if(game=="" || game!=Installer.GameRoot(location.Text)) {ValidatePath();return;}
+            if(!uninstall && item.Id=="Driver" && (gameBuild==null || !gameBuild.Compatible))return;
             string target=game;
             bool upgrade=!uninstall && item.Id=="Driver" && localUpgrade;
             item.Inspect(root,target,Installer.NonEmpty);
@@ -292,7 +307,9 @@ namespace Hamm {
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
-            if(busy && e.CloseReason==CloseReason.UserClosing) {
+            // Local actions set busy. The online updater disables its owner
+            // until the in-process transaction and cleanup have finished.
+            if((busy || !Enabled) && e.CloseReason==CloseReason.UserClosing) {
                 e.Cancel=true;
             }
             base.OnFormClosing(e);
@@ -331,7 +348,12 @@ namespace Hamm {
             Ink.Label(g,"Unreal Tournament 2004   ·   Win64",104,54,438,23,14,Ink.Grey);
             Ink.Box(g,375,23,101,28,13,Color.FromArgb(25,57,58),Color.FromArgb(54,118,108));
             Ink.Label(g,"v"+Updates.VersionText,375,23,101,28,14,Ink.Mint,true,true);
-            Ink.Label(g,"GAME FOLDER",32,91,380,23,13,Ink.Grey,true);
+            Ink.Label(g,"GAME FOLDER",32,88,120,23,13,Ink.Grey,true);
+            if(game!="") {
+                string text=gameBuild==null?"Checking UT2004 version…":gameBuild.Label;
+                var tone=gameBuild==null?Ink.Grey:gameBuild.Compatible?Ink.Mint:Ink.Hint;
+                Ink.Label(g,text,155,88,540,23,14,tone,true);
+            }
             Ink.Box(g,31,120,667,46,8,Ink.Card,location.Focused?Ink.Mint:Ink.Line);
             for(int i=0;i<components.Length;i++) {
                 int y=CardTop+i*CardStep;
@@ -406,15 +428,25 @@ namespace Hamm {
                         if(website==null || website.Tag as string!=PanelDialog.Website ||
                            repo==null || repo.Tag as string!=PanelDialog.Repository)return 14;
                     }
+                    using(var info=PanelDialog.PatchInfo(GameBuild.Supported,scale,window.Icon)) {
+                        var urls=new HashSet<string>();
+                        foreach(Control c in info.Controls)if(c is LinkLabel)urls.Add(c.Tag as string);
+                        if(!urls.SetEquals(new[]{PanelDialog.SupportedPatch,PanelDialog.Patches,
+                            PanelDialog.Repository+"/releases"}))return 31;
+                    }
                 }
-                // Simulate an existing, installer-owned installation without running any scripts.
+                // Simulate an existing, installer-owned installation.
                 var driver=window.components[0];
+                window.gameBuild=GameBuild.Supported;
                 driver.Inspect(window.root,@"T:\Game",file=>true);
                 window.DisplayVersion(driver,Updates.VersionText);
                 if(window.install[0].Enabled || !driver.State.Contains(Updates.VersionText))return 20;
                 window.DisplayVersion(driver,"LEGACY");
                 if(window.install[0].Enabled!=Updates.CanUpdate("LEGACY") ||
                     window.install[0].Text!=(Updates.CanUpdate("LEGACY")?"Update":"Install"))return 21;
+                window.gameBuild=new GameBuild("UT2004 3369","Update required");
+                window.UpdateButtons();
+                if(window.install[0].Enabled || !window.remove[0].Enabled || !window.patchInfo.Enabled)return 30;
                 driver.Inspect(window.root,@"T:\Game",file=>!file.EndsWith(".dat"));
                 window.DisplayVersion(driver,"LEGACY");
                 if(window.install[0].Enabled || window.remove[0].Enabled)return 22;
@@ -424,6 +456,21 @@ namespace Hamm {
 
         [STAThread]
         public static int Main(string[] args) {
+            // Preserve the installation tool's explicit command-line operations
+            // for local testing. The package always comes from beside this EXE.
+            if(args.Length>0 && args[0]=="-Mode") {
+                if((args.Length!=6 && args.Length!=7) || args[2]!="-Component" ||
+                   args[4]!="-Game" || (args.Length==7 && args[6]!="-Reinstall"))return 9;
+                try {
+                    string result=LocalInstall.Run(AppDomain.CurrentDomain.BaseDirectory,
+                        args[1],args[3],args[5],args.Length==7);
+                    Console.WriteLine(result);
+                    return 0;
+                } catch(Exception e) {
+                    Console.Error.WriteLine(e.Message);
+                    return 1;
+                }
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if(args.Length==1 && (args[0]=="--selftest" || args[0]=="-selftest"))return CheckStartup();
