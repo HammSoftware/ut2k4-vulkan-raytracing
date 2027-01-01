@@ -8,8 +8,10 @@ import io
 import mmap
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -119,7 +121,8 @@ def check_layout(main, controls):
             r = rect(h)
             user.MapWindowPoints(None, main, c.byref(r), 2)
             y = 620*r.top/client.bottom
-            if text == 'Update' and abs(y-219) <= 4 or text == 'Upgrade' and abs(y-451) <= 4:
+            if ((text in ('Update', 'Install…') and abs(y-219) <= 4) or
+                    (text == 'Upgrade' and abs(y-451) <= 4)):
                 text = 'Install'
             actual.append((text, 900*r.left/client.right, y,
                            900*(r.right-r.left)/client.right, 620*(r.bottom-r.top)/client.bottom))
@@ -189,7 +192,7 @@ def check_updates(name, proc, desk, main, controls):
     raise RuntimeError('No update result dialog appeared')
 
 
-def wait_dialog(name, proc, desk, title):
+def wait_dialog(name, proc, desk, title, ready='Close'):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and iso.wait(proc.process, 50) == 258:
         private_desktop(name)
@@ -198,7 +201,7 @@ def wait_dialog(name, proc, desk, title):
                 raise RuntimeError('Unexpected dialog: ' + text)
             if text == title:
                 children = windows(proc.pid, dialog, True)
-                if any(t == 'Close' for _, t, _ in children):
+                if any(t == ready for _, t, _ in children):
                     return dialog, children
     raise RuntimeError('Dialog unavailable: ' + title)
 
@@ -329,7 +332,115 @@ def check_dialogs(name, proc, desk, main):
         raise RuntimeError('Dialog host did not close')
 
 
-def check(exe, selftest=False, online=False):
+def recovery_fixture(exe, game_source, target, desk):
+    # Never point the launcher at the source game. Only the two ABI pins need
+    # real input, all other files and both UT2004.exe markers are scratch data.
+    with tempfile.TemporaryDirectory(prefix='Hamm-Recovery-') as tmp:
+        scratch = Path(tmp).resolve(strict=True)
+        package, game = scratch/'Package', scratch/'Test game & settings'
+        system = game/'System'
+        for folder in (system, package/'Driver', package/'System'):
+            folder.mkdir(parents=True)
+        for file in (exe.name, 'VERSION', 'Driver/VulkanDrv.dll', 'Driver/VulkanMenu.u'):
+            shutil.copyfile(exe.parent/file, package/file)
+        for dll in ('Core.dll', 'Engine.dll'):
+            shutil.copyfile(game_source/'System'/dll, system/dll)
+        # FindGame checks the package first. Force discovery into this sandbox
+        # even before WM_SETTEXT selects the separate, compatible test folder.
+        for folder in (package/'System', system):
+            (folder/'UT2004.exe').write_bytes(b'Not an executable')
+        (system/'UT2004.ini').write_bytes(
+            b'[Engine.Engine]\r\nGUIController=GUI2K4.UT2K4GUIController\r\nRenderDevice=D3DDrv.D3DRenderDevice\r\n')
+        check_window(package/exe.name, False, target, desk, game)
+
+
+def check_recovery(name, proc, desk, main, controls, package, game):
+    system = game/'System'
+    driver = system/'VulkanDrv.dll'
+    marker = system/'UT2004.exe'
+    ini = system/'UT2004.ini'
+    before_ini, before_files = ini.read_bytes(), set(system.iterdir())
+    edits = [h for h, _, cls in controls if '.EDIT.' in cls.upper()]
+    if len(edits) != 1 or window_text(edits[0]) != str(package):
+        raise RuntimeError('Expected the disposable auto-detect target')
+    result = c.c_size_t()
+    path = c.create_unicode_buffer(str(game))
+    if not user.SendMessageTimeoutW(edits[0], 0x000c, 0, c.byref(path), 2, 1500, c.byref(result)) or not result.value:
+        raise RuntimeError('Could not set the disposable test game path')
+
+    def wait_driver(label):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and iso.wait(proc.process, 60) == 258:
+            private_desktop(name)
+            items = windows(proc.pid, main, True)
+            matches = [h for h, text, cls in items if text == label and '.BUTTON.' in cls.upper()]
+            if matches and user.IsWindowEnabled(main):
+                first = min(matches, key=lambda h: rect(h).top)
+                if user.IsWindowEnabled(first):
+                    return first
+        raise RuntimeError('Driver button not available: ' + label)
+
+    def verify_target():
+        if (window_text(edits[0]) != str(game) or game.parent != package.parent or
+                game.resolve() != game or marker.read_bytes() != b'Not an executable'):
+            raise RuntimeError('Refusing to click outside the disposable game')
+
+    def click_driver(label):
+        target = wait_driver(label)
+        verify_target()
+        command(name, main, target)
+
+    def confirm(title, accept, cancel=False):
+        prompt, fields = wait_dialog(name, proc, desk, title, 'Cancel')
+        if user.IsWindowEnabled(main):
+            raise RuntimeError('Launcher remained active during confirmation')
+        decline, proceed = button(fields, 'Cancel'), button(fields, accept)
+        verify_target()
+        command(name, prompt, decline if cancel else proceed)
+        wait_enabled(name, proc, main)
+
+    # Reproduce an external rebuild followed by uninstall. The receipt and
+    # menu must go away, but the user's modified DLL must survive.
+    click_driver('Install')
+    wait_driver('Uninstall')
+    if driver.read_bytes() != (package/'Driver'/driver.name).read_bytes():
+        raise RuntimeError('Initial install did not place the driver')
+    edited = b'Edited local driver'
+    driver.write_bytes(edited)
+    original_id = driver.stat().st_ino
+    click_driver('Uninstall')
+    confirm('Uninstall Vulkan driver?', 'Uninstall')
+    for cancel in (True, False):
+        wait_driver('Install…')
+        if (set(system.iterdir()) != before_files | {driver} or ini.read_bytes() != before_ini or
+                driver.read_bytes() != edited or driver.stat().st_ino != original_id):
+            raise RuntimeError('Uninstall or Cancel lost the original file or left unexpected changes')
+        click_driver('Install…')
+        confirm('Back up existing files', 'Back up & install', cancel)
+
+    wait_driver('Uninstall')
+    backups = list(system.glob('VulkanDrv.dll.*.bak'))
+    if (len(backups) != 1 or backups[0].read_bytes() != edited or backups[0].stat().st_ino != original_id or
+            not (system/'.ut2004-option-Driver.dat').stat().st_size or
+            ini.read_bytes() != before_ini.replace(b'GUI2K4.UT2K4GUIController', b'VulkanMenu.MenuController') or
+            any((system/f).read_bytes() != (package/'Driver'/f).read_bytes() for f in ('VulkanDrv.dll', 'VulkanMenu.u'))):
+        raise RuntimeError('Driver recovery did not preserve the original and publish the complete install')
+    command(name, main, button(controls, 'View log'))
+    log, fields = wait_dialog(name, proc, desk, 'Activity log')
+    button(fields, 'Copy details')  # Check availability without touching the clipboard.
+    command(name, log, button(fields, 'Details'))
+    log, fields = wait_dialog(name, proc, desk, 'Activity log', 'Overview')
+    documents = [window_text(h) for h, _, cls in fields if 'RICHEDIT' in cls.upper()]
+    if not any(backups[0].name in text for text in documents):
+        raise RuntimeError('Activity details did not show the actual backup name')
+    command(name, log, button(fields, 'Overview'))
+    log, fields = wait_dialog(name, proc, desk, 'Activity log', 'Details')
+    command(name, log, button(fields, 'Close'))
+    wait_enabled(name, proc, main)
+    print('GUI install, external edit, uninstall, cancel and reinstall passed. Backup, receipt, INI, menu and activity details verified.')
+
+
+def check(exe, selftest=False, online=False, recovery_game=None):
     if not exe.is_file() or exe.name != 'Vulkan for UT2K4.exe':
         raise ValueError('Missing installer executable')
     with iso.verified_desktop(exe.parent) as (station, name, _):
@@ -343,6 +454,8 @@ def check(exe, selftest=False, online=False):
                 station, name, str(exe)]
         if online:
             args.append('--check-updates')
+        if recovery_game:
+            args.extend(['--recovery-game', str(recovery_game.resolve(strict=True))])
         with mmap.mmap(-1, 65536, tagname=name) as report:
             try:
                 iso.launch(station, name, args, exe.parent, 120)
@@ -350,7 +463,7 @@ def check(exe, selftest=False, online=False):
                 print(report[:].split(b'\0', 1)[0].decode('utf-8'), end='', flush=True)
 
 
-def worker(exe, online, target):
+def worker(exe, online, target, recovery_game=None):
     if not exe.is_file() or exe.name != 'Vulkan for UT2K4.exe':
         raise ValueError('Missing installer executable')
     desk = private_desktop(target)
@@ -358,6 +471,9 @@ def worker(exe, online, target):
         user.SetThreadDpiAwarenessContext(ptr(-4))  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
     with mmap.mmap(-1, 65536, tagname=target[1]) as report, redirect_stdout(io.StringIO()) as log:
         try:
+            if recovery_game:
+                recovery_fixture(exe, recovery_game, target, desk)
+                return
             check_window(exe, online, target, desk)
             print('Fixed frame, button bounds, UT2004 patch links, modeless About links, Readme selection, '
                   'scrolling and exit checked on a private station.')
@@ -393,7 +509,7 @@ def child(name, cwd, argv):
             iso.release(proc.process)
 
 
-def check_window(exe, online, name, desk):
+def check_window(exe, online, name, desk, recovery=None):
     with child(name, exe.parent, [str(exe)]) as proc:
         deadline = time.monotonic() + 15
         stable = 0
@@ -417,14 +533,20 @@ def check_window(exe, online, name, desk):
                 continue
             buttons = sorted(t for _, t, cls in controls if '.BUTTON.' in cls.upper())
             expected = ['About','Patch info','Browse…','Refresh','View log','Launch game','Launch Lab','Check for updates']
-            expected += ['Uninstall'] * 3 + ['Update' if 'Update' in buttons else 'Install',
-                                             'Install', 'Upgrade' if 'Upgrade' in buttons else 'Install']
+            driver = next((t for t in buttons if t in ('Update', 'Install…')), 'Install')
+            expected += ['Uninstall'] * 3 + [driver, 'Install', 'Upgrade' if 'Upgrade' in buttons else 'Install']
             if buttons != sorted(expected):
                 stable = 0
                 continue
             stable += 1
             if stable >= 10:
                 check_layout(main, controls)
+                if recovery is not None:
+                    check_recovery(name, proc, desk, main, controls, exe.parent, recovery)
+                    user.PostMessageW(main, 0x10, None, None)
+                    if iso.wait(proc.process, 5000) != 0:
+                        raise RuntimeError('Recovery test window did not close')
+                    return
                 button(controls, 'Patch info')
                 if online:
                     check_updates(name, proc, desk, main, controls)
@@ -448,10 +570,12 @@ if __name__ == '__main__':
     mode.add_argument('--selftest', action='store_true')
     mode.add_argument('--check-updates', action='store_true',
                       help='Check GitHub Releases through the installer and decline any download')
+    mode.add_argument('--recovery-game', type=Path, metavar='UT2004',
+                      help='Copy Core.dll and Engine.dll from UT2004 to test backup and reinstall in a disposable game')
     parser.add_argument('--worker', nargs=2, help=argparse.SUPPRESS)
     parser.add_argument('exe', nargs='?', type=Path, default=root/'Launcher'/'out'/'Vulkan for UT2K4.exe')
     args = parser.parse_args()
     if args.worker:
-        worker(args.exe.absolute(), args.check_updates, args.worker)
+        worker(args.exe.absolute(), args.check_updates, args.worker, args.recovery_game)
     else:
-        check(args.exe.absolute(), args.selftest, args.check_updates)
+        check(args.exe.absolute(), args.selftest, args.check_updates, args.recovery_game)

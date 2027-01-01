@@ -134,20 +134,42 @@ namespace Hamm {
     sealed class Tile : Button {
         internal readonly string Kind;
         internal float Zoom=1;
-        bool hover;
+        readonly Timer transition=new Timer{Interval=15};
+        float hover;
+        bool inside;
 
         public Tile(string label,string kind) {
             Text=label;
             Kind=kind;
             FlatStyle=FlatStyle.Flat;
             FlatAppearance.BorderSize=0;
-            BackColor=kind=="header" || kind=="command" || kind=="play"?Ink.Bg:Ink.Card;
+            BackColor=kind=="header" || kind=="command" || kind=="play" || kind=="primary"?Ink.Bg:Ink.Card;
             AccessibleName=label;
             Cursor=Cursors.Hand;
+            transition.Tick+=delegate {
+                hover=Math.Max(0,Math.Min(1,hover+(inside?.16f:-.16f)));
+                if(hover==0 || hover==1)transition.Stop();
+                Invalidate();
+            };
             SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.Opaque,true);
         }
-        protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hover=false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void Dispose(bool disposing) {
+            if(disposing)transition.Dispose();
+            base.Dispose(disposing);
+        }
+        void SetHover(bool value) {
+            inside=value;
+            if(SystemInformation.IsMenuAnimationEnabled && !SystemInformation.HighContrast)transition.Start();
+            else { hover=value?1:0; Invalidate(); }
+        }
+        protected override void OnMouseEnter(EventArgs e) { SetHover(true); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { SetHover(false); base.OnMouseLeave(e); }
+        Color Blend(Color from,Color to) {
+            if(!Enabled || hover==0)return from;
+            float t=hover*hover*(3-2*hover);
+            return Color.FromArgb((int)(from.A+(to.A-from.A)*t),(int)(from.R+(to.R-from.R)*t),
+                (int)(from.G+(to.G-from.G)*t),(int)(from.B+(to.B-from.B)*t));
+        }
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics;
             // BufferedGraphics can reuse the pixels of a previously painted
@@ -162,22 +184,22 @@ namespace Hamm {
             g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             float w=Width/Zoom,h=Height/Zoom;
             Color fg=Enabled?Ink.White:Color.FromArgb(128,144,163);
-            Color border=Focused?Ink.White:hover&&Enabled?Ink.Mint:Ink.Line;
-            Color fill=hover && Enabled ? Ink.Mid : Ink.Card;
+            Color border=Focused?Ink.White:Blend(Ink.Line,Ink.Mint);
+            Color fill=Blend(Ink.Card,Ink.Mid);
             if(Kind=="header") {
-                fill=hover&&Enabled?Color.FromArgb(31,68,72):Color.FromArgb(24,46,54);
-                if(!Focused&&!(hover&&Enabled))border=Color.FromArgb(98,Ink.Mint);
-            } else if(Kind=="play" && Enabled) {
-                fill=hover?Color.FromArgb(132,255,224):Ink.Mint;
+                fill=Blend(Color.FromArgb(24,46,54),Color.FromArgb(31,68,72));
+                if(!Focused)border=Blend(Color.FromArgb(98,Ink.Mint),Ink.Mint);
+            } else if((Kind=="play" || Kind=="primary") && Enabled) {
+                fill=Blend(Ink.Mint,Color.FromArgb(132,255,224));
                 if(!Focused)border=fill;
                 fg=Ink.Dark;
             } else if(Kind=="install" && Enabled) {
-                fill=hover?Color.FromArgb(30,77,74):Color.FromArgb(25,57,58);
-                if(!Focused)border=hover?Ink.Mint:Color.FromArgb(54,118,108);
+                fill=Blend(Color.FromArgb(25,57,58),Color.FromArgb(30,77,74));
+                if(!Focused)border=Blend(Color.FromArgb(54,118,108),Ink.Mint);
                 fg=Ink.Mint;
             } else if(Kind=="remove" && Enabled) {
                 fg=Ink.Hint;
-                if(hover && !Focused)border=fg;
+                if(!Focused)border=Blend(Ink.Line,fg);
             }
             Ink.Box(g,0,0,w,h,8,fill,border);
             if(Kind=="play") {

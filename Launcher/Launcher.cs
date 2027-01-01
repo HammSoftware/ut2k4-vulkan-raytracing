@@ -21,9 +21,10 @@ namespace Hamm {
         readonly ToolTip tip=new ToolTip();
         readonly Component[] components=Component.List();
         readonly Tile[] install,remove;
-        readonly Tile browse,refresh,launch,launchLab,checkUpdates,patchInfo;
+        readonly Tile browse,refresh,launch,launchLab,checkUpdates,patchInfo,viewLog;
         GameBuild gameBuild;
-        string status="", log="", game="";
+        string status="", game="";
+        Activity activity;
         bool error,busy,localUpgrade,unverified;
         int inspection;
         float zoom=1;
@@ -77,7 +78,7 @@ namespace Hamm {
                 tip.SetToolTip(remove[i],"Only unchanged files installed by this installer will be removed.");
             }
             refresh=ButtonAt("Refresh",505,550,99,43,delegate{ ValidatePath(); });
-            ButtonAt("View log",615,550,99,43,ShowLog);
+            viewLog=ButtonAt("View log",615,550,99,43,ShowLog);
             launch=ButtonAt("Launch game",726,550,143,43,LaunchGame,"play");
             Shown+=delegate{ RefreshInstallation(); };
             ValidatePath();
@@ -169,7 +170,7 @@ namespace Hamm {
                 using(Process.Start(Installer.GameCommand(target,lab))) {}
                 Report(lab?"DM-VulkanLab started.":"UT2004 started.",false);
             } catch(Exception ex) {
-                log=ex.Message;
+                activity=new Activity(Outcome.Failure,"Could not start UT2004",ex.Message,target);
                 Report("Could not start UT2004. See the log for details.",true);
             }
         }
@@ -183,7 +184,7 @@ namespace Hamm {
 
         void UpdateButtons() {
             location.ReadOnly=busy;
-            browse.Enabled=refresh.Enabled=checkUpdates.Enabled=!busy;
+            viewLog.Enabled=browse.Enabled=refresh.Enabled=checkUpdates.Enabled=!busy;
             patchInfo.Enabled=!busy && (game=="" || gameBuild!=null);
             patchInfo.AccessibleDescription=gameBuild==null?"UT2004 patch requirements":gameBuild.Label+". "+gameBuild.Advice;
             launch.Enabled=!busy && game!="";
@@ -191,7 +192,7 @@ namespace Hamm {
             for(int i=0;i<components.Length;i++) {
                 var item=components[i];
                 bool upgrade=item.Id=="Driver" && localUpgrade;
-                install[i].Text=upgrade?"Update":item.LegacyLab?"Upgrade":"Install";
+                install[i].Text=upgrade?"Update":item.LegacyLab?"Upgrade":item.BackupOffered?"Install…":"Install";
                 install[i].AccessibleName=install[i].Text+" "+item.Title;
                 bool compatible=item.Id!="Driver" || (gameBuild!=null && gameBuild.Compatible);
                 install[i].Enabled=!busy && compatible && (item.CanInstall || upgrade);
@@ -244,7 +245,7 @@ namespace Hamm {
                 if(gameBuild==null)gameBuild=new GameBuild("UT2004  ·  Check failed","Check the game folder, then click Refresh.");
                 unverified=true;
                 driver.State="Could not verify installation · See log";
-                log+=Environment.NewLine+"Driver version check failed. "+ex.Message;
+                activity=new Activity(Outcome.Warning,"Could not verify installation",ex.Message,target);
                 UpdateButtons();
             }
         }
@@ -260,50 +261,66 @@ namespace Hamm {
                 ValidatePath();
                 return;
             }
-            if(uninstall && MessageBox.Show(this,"Uninstall "+item.Title+" from this game folder?\n\n"+target,
-                Caption,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
             ++inspection;
             busy=true;
             UpdateButtons();
             string action=uninstall?"Uninstalling":upgrade?"Updating":"Installing";
-            Report(action+" "+item.Title+"…",false);
-            log=status+Environment.NewLine+target+Environment.NewLine;
+            string backups="";
             try {
+                if(uninstall) {
+                    var ask=new Activity(Outcome.Warning,"Uninstall "+item.Title+"?",
+                        "Only files installed by this app will be removed. Modified files and existing backups will stay in the game folder.",target);
+                    if(!await new ActivityDialog(ask,zoom,Icon,"Uninstall").Present(this))return;
+                }
+                Report(action+" "+item.Title+"…",false);
+                string log=status+Environment.NewLine+target+Environment.NewLine;
+                activity=new Activity(Outcome.Info,status,"Please keep UT2004 and UnrealEd closed.",target);
                 if(upgrade) {
                     await Task.Run(delegate {
                         Updates.Apply(target);
                         if(Updates.Installed(target)!=Updates.VersionText)
                             throw new IOException("Could not verify the updated driver version.");
                     });
-                } else log+=await Task.Run(()=>Installer.Apply(root,uninstall,item.Id,target));
+                } else {
+                    Func<string,bool> confirm=null;
+                    if(!uninstall && item.Id=="Driver")confirm=paths=>{
+                        var ask=new Activity(Outcome.Backup,"Back up existing files",
+                            "We found Vulkan files from another installation. We'll save the originals in the System folder with these names, then install the driver and menu.",target,"",paths);
+                        var choice=(Task<bool>)Invoke(new Func<Task<bool>>(()=>
+                            new ActivityDialog(ask,zoom,Icon,"Back up & install").Present(this)));
+                        if(!choice.GetAwaiter().GetResult())return false;
+                        backups=paths;
+                        return true;
+                    };
+                    log+=await Task.Run(()=>Installer.Run(root,uninstall?"Uninstall":"Install",item.Id,target,confirm));
+                }
                 item.Inspect(root,target,Installer.NonEmpty);
                 if(uninstall?item.Owned:!item.Present)
                     throw new IOException("The final file check failed.");
-                Report(item.Title+(uninstall?" uninstalled.":upgrade?" updated to v"+Updates.VersionText+".":" installed."),false);
-                if(uninstall && item.Present)Report("Modified or unmanaged files were kept.",false);
-                log+=Environment.NewLine+status;
+                string title=item.Title+(uninstall?" uninstalled":upgrade?" updated to v"+Updates.VersionText:" installed");
+                string message=uninstall?"The installer removed the files it managed.":
+                    item.Id=="Driver"?"Choose Vulkan in Settings → Display → Render Device in UT2004.":"You can now launch UT2004.";
+                bool kept=uninstall && (item.BackupOffered || item.Present);
+                if(kept)message=item.BackupOffered?
+                    "Modified files were kept. Choose Install to back them up and reinstall the driver.":"Modified or unmanaged files were kept.";
+                if(backups!="")message="Your originals are safe in the System folder. "+message;
+                Report(kept?"Modified files kept. See the log.":backups!=""?"Driver installed. Backups saved in System.":title+".",false);
+                activity=new Activity(kept?Outcome.Warning:Outcome.Success,title,message,target,
+                    log+Environment.NewLine+status,backups);
+            } catch(OperationCanceledException ex) {
+                Report("Installation cancelled. No files changed.",false);
+                activity=new Activity(Outcome.Info,"Installation cancelled",ex.Message,target);
             } catch(Exception ex) {
-                log+=Environment.NewLine+ex.Message;
+                activity=new Activity(Outcome.Failure,item.Title+" · "+(uninstall?"Uninstall":upgrade?"Update":"Install")+" failed",ex.Message,target);
                 Report(action+" "+item.Title+" failed. See the log.",true);
             } finally {busy=false;RefreshInstallation();}
         }
 
-        void ShowLog(object sender,EventArgs e) {
-            using(var f=new Font("Consolas",14*zoom,GraphicsUnit.Pixel))
-            using(var dialog=new DarkForm())
-            using(var box=new TextBox()) {
-                dialog.Text="Activity log";dialog.Icon=Icon;
-                dialog.StartPosition=FormStartPosition.CenterParent;
-                dialog.ClientSize=new Size((int)(796*zoom),(int)(420*zoom));
-                dialog.BackColor=Ink.Card; dialog.Padding=new Padding(16);
-                box.Multiline=true;box.ReadOnly=true;box.ScrollBars=ScrollBars.Vertical;
-                box.BackColor=Ink.Card;box.ForeColor=Ink.White;box.BorderStyle=BorderStyle.None;
-                box.Dock=DockStyle.Fill;box.Font=f;
-                box.Text=String.IsNullOrEmpty(log)?status:log;
-                dialog.Controls.Add(box);
-                dialog.Shown+=delegate{box.SelectionStart=box.TextLength;box.ScrollToCaret();};
-                dialog.ShowDialog(this);
-            }
+        async void ShowLog(object sender,EventArgs e) {
+            var current=activity??(components[0].BackupOffered?
+                new Activity(Outcome.Info,"Existing Vulkan files found","Choose Install to review a backup of the existing files before installing the driver.",game):
+                new Activity(error?Outcome.Warning:Outcome.Info,error?"Check your setup":"No changes yet",status,game));
+            await new ActivityDialog(current,zoom,Icon).Present(this);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
@@ -367,7 +384,7 @@ namespace Hamm {
                 }
                 int textWidth=item.Id=="Lab"?290:426;
                 Ink.Label(g,item.Description,112,y+41,textWidth,22,14.3f,Ink.Grey);
-                var tone=item.Id=="Driver" && unverified?Ink.Hint:
+                var tone=item.Id=="Driver" && (unverified || item.BackupOffered)?Ink.Hint:
                     item.Present && item.Owned?Ink.Mint:Ink.Grey;
                 Ink.Label(g,item.State,112,y+65,textWidth,23,13.7f,tone,true);
             }
@@ -450,6 +467,9 @@ namespace Hamm {
                 driver.Inspect(window.root,@"T:\Game",file=>!file.EndsWith(".dat"));
                 window.DisplayVersion(driver,"LEGACY");
                 if(window.install[0].Enabled || window.remove[0].Enabled)return 22;
+                window.gameBuild=GameBuild.Supported;
+                window.UpdateButtons();
+                if(!window.install[0].Enabled || window.install[0].Text!="Install…" || window.remove[0].Enabled)return 32;
             }
             return 0;
         }
@@ -459,11 +479,12 @@ namespace Hamm {
             // Preserve the installation tool's explicit command-line operations
             // for local testing. The package always comes from beside this EXE.
             if(args.Length>0 && args[0]=="-Mode") {
+                bool backup=args.Length==7 && args[6]=="-BackupExisting";
                 if((args.Length!=6 && args.Length!=7) || args[2]!="-Component" ||
-                   args[4]!="-Game" || (args.Length==7 && args[6]!="-Reinstall"))return 9;
+                   args[4]!="-Game" || (args.Length==7 && !backup && args[6]!="-Reinstall"))return 9;
                 try {
                     string result=LocalInstall.Run(AppDomain.CurrentDomain.BaseDirectory,
-                        args[1],args[3],args[5],args.Length==7);
+                        args[1],args[3],args[5],args.Length==7 && !backup,backup?new Func<string,bool>(paths=>true):null);
                     Console.WriteLine(result);
                     return 0;
                 } catch(Exception e) {

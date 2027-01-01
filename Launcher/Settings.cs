@@ -10,7 +10,7 @@ namespace Hamm {
         internal readonly string Id, Title, Description;
         readonly string[] files;
         internal string State;
-        internal bool CanInstall, CanRemove, Present, Owned, Available, LegacyLab;
+        internal bool CanInstall, CanRemove, Present, Owned, Available, LegacyLab, BackupOffered;
 
         Component(string id,string title,string description,params string[] paths) {
             Id=id; Title=title; Description=description; files=paths;
@@ -40,9 +40,11 @@ namespace Hamm {
             Owned=game!="" && exists(Path.Combine(game,"System",".ut2004-option-"+Id+".dat"));
             LegacyLab=Id=="Lab" && Owned && !exists(Path.Combine(game,files[0])) &&
                       exists(Path.Combine(game,@"Maps\DM-HammLab.ut2"));
-            CanInstall=Available && game!="" && !Present;
+            BackupOffered=Id=="Driver" && found>0 && !Owned;
+            CanInstall=Available && game!="" && (!Present || BackupOffered);
             CanRemove=Owned;
             State=game==""?"Select a game folder":
+                BackupOffered?(Available?"Existing files found · Install with a backup":"Package files missing"):
                 Present?(Owned?"Installed":"Already present · Unmanaged"):
                 !Available?"Package files missing":LegacyLab?"DM-HammLab installed. Upgrade available.":
                 found>0||Owned?"Incomplete installation":"Not installed";
@@ -122,14 +124,11 @@ namespace Hamm {
             };
         }
 
-        internal static string Apply(string root,bool remove,string component,string game) {
-            return Run(root,remove?"Uninstall":"Install",component,game);
-        }
-
-        internal static string Run(string root,string mode,string component,string game) {
+        internal static string Run(string root,string mode,string component,string game,
+                                   Func<string,bool> confirmBackup=null) {
             lock(transaction) {
                 if(GameRoot(game)!=game || game=="")throw new IOException("Please select the game folder again.");
-                return LocalInstall.Run(root,mode,component,game,false);
+                return LocalInstall.Run(root,mode,component,game,false,confirmBackup);
             }
         }
 
@@ -160,7 +159,7 @@ namespace Hamm {
                 item.Inspect(root,game,file=>file.StartsWith(game));
                 if(item.Available || item.CanInstall || !item.CanRemove)return 19;
                 item.Inspect(root,game,file=>!file.EndsWith(".dat"));
-                if(item.CanInstall || item.CanRemove || !item.Present)return 5;
+                if(item.CanInstall!=(item.Id=="Driver") || item.CanRemove || !item.Present)return 5;
                 item.Inspect(root,game,file=>true);
                 if(item.CanInstall || !item.CanRemove || !item.Present)return 6;
             }

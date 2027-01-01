@@ -27,6 +27,16 @@ namespace Hamm {
                 main.PreviewState(false,GameBuild.Supported);
                 main.ClientSize=new Size(900,620);
                 Capture(main,Path.Combine(here,"Installer.png"));
+                const string folder=@"F:\Steam\steamapps\common\Unreal Tournament 2004";
+                const string backup=folder+@"\System\VulkanDrv.dll.2027-01-01_131449_6d4490.bak";
+                var result=new Activity(Outcome.Success,"Vulkan driver installed",
+                    "Your originals are safe in the System folder. Choose Vulkan in Settings → Display → Render Device in UT2004.",
+                    folder,"Install complete. Wrote 2 files.\r\nOriginal files saved in\r\n"+backup,backup);
+                using(var dialog=new ActivityDialog(result,1,main.Icon))Capture(dialog,Path.Combine(here,"Activity.png"));
+                var recovery=new Activity(Outcome.Backup,"Back up existing files",
+                    "We found Vulkan files from another installation. We'll save the originals in the System folder with these names, then install the driver and menu.",
+                    folder,"",backup);
+                using(var dialog=new ActivityDialog(recovery,1,main.Icon,"Back up & install"))Capture(dialog,Path.Combine(here,"Recovery.png"));
                 main.PreviewState(true,GameBuild.Supported);
                 Capture(main,Path.Combine(here,"Update.png"));
                 var legacy=new GameBuild("UT2004 3369  ·  Update required",

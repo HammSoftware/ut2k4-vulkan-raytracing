@@ -67,7 +67,7 @@ $attrs=Join-Path $out 'Version.cs'
     /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Security.dll `
     /reference:System.IO.Compression.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll `
     "$PSScriptRoot\LocalInstall.cs" "$PSScriptRoot\GameBuild.cs" "$PSScriptRoot\Lease.cs" "$PSScriptRoot\InstallIni.cs" "$PSScriptRoot\InstallAuth.cs" `
-    "$attrs" "$PSScriptRoot\Updates.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Controls.cs" "$PSScriptRoot\Dialogs.cs" "$PSScriptRoot\ReadmeView.cs" "$PSScriptRoot\Launcher.cs"
+    "$attrs" "$PSScriptRoot\Updates.cs" "$PSScriptRoot\Settings.cs" "$PSScriptRoot\Controls.cs" "$PSScriptRoot\Dialogs.cs" "$PSScriptRoot\ReadmeView.cs" "$PSScriptRoot\Activity.cs" "$PSScriptRoot\Launcher.cs"
 if ($LASTEXITCODE) {throw 'Installer compilation failed.'}
 & python.exe -B "$PSScriptRoot\test_startup.py" --selftest $exe
 if ($LASTEXITCODE) {throw 'Installer self-test on the inactive desktop failed.'}

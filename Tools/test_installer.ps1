@@ -50,8 +50,9 @@ namespace Hamm {
     }
     public static class InstallFixture {
         public static System.Func<string> Probe;
-        public static string Run(string root,string mode,string component,string game,bool reinstall) {
-            return LocalInstall.Run(root,mode,component,game,reinstall);
+        public static string Run(string root,string mode,string component,string game,bool reinstall,
+                                 System.Func<string,bool> confirmBackup) {
+            return LocalInstall.Run(root,mode,component,game,reinstall,confirmBackup);
         }
         public static object InspectGame(string game) {
             var build=LocalInstall.InspectGame(game);
@@ -76,7 +77,8 @@ namespace Hamm {
         return $result.CompiledAssembly.GetType('Hamm.InstallFixture',$true)
     } finally { $compiler.Dispose() }
 }
-function Invoke-SyntheticInstall([string]$Action,[string]$Selection='Lab',[int]$BusyAfter=0,[scriptblock]$BeforeCommit=$null,[switch]$Reinstall) {
+function Invoke-SyntheticInstall([string]$Action,[string]$Selection='Lab',[int]$BusyAfter=0,
+    [scriptblock]$BeforeCommit=$null,[switch]$Reinstall,[Func[string,bool]]$ConfirmBackup=$null) {
     if ($fake -cne "$sandbox\Game Test ä [64]" -or $pkg -cne "$sandbox\Portable Copy") { throw 'Unexpected test target.' }
     $probe=@{Calls=0}
     $fixture::Probe=[Func[string]]{
@@ -88,14 +90,14 @@ function Invoke-SyntheticInstall([string]$Action,[string]$Selection='Lab',[int]$
         }
         return 'explorer'
     }
-    try { $message=$fixture::Run($pkg,$Action,$Selection,$fake,$Reinstall.IsPresent) }
+    try { $message=$fixture::Run($pkg,$Action,$Selection,$fake,$Reinstall.IsPresent,$ConfirmBackup) }
     finally { $fixture::Probe=$null }
     if ($Action -eq 'Status') {
         if (!$message -or $message -cnotmatch '\A(NONE|LEGACY|[0-9]+\.[0-9]+\.[0-9]+)\z') {
             throw 'Status must return exactly one ASCII line.'
         }
-        return $message
     }
+    if ($Action -eq 'Status' -or $ConfirmBackup) { return $message }
 }
 function Assert-Rejection([scriptblock]$Action,[string]$Expected) {
     $why=''
@@ -511,6 +513,68 @@ try {
     [IO.File]::Copy("$pkg\Driver\VulkanDrv.dll",$driver)
     Assert-Rejection { Invoke-SyntheticInstall Install Driver } 'outside this installation'
     [IO.File]::Delete($driver)
+
+    # A local DLL rebuild survives removal of the old driver and its menu.
+    # Only a new installation without a receipt can offer to save this file.
+    $prompts=[Collections.Generic.List[string]]::new()
+    $approve=[Func[string,bool]]{ param($names) $prompts.Add($names); return $true }
+    Invoke-SyntheticInstall Install Driver
+    [IO.File]::WriteAllText($driver,'local renderer build')
+    $oldDriver=$fixture::Identity($driver)
+    Assert-Rejection { Invoke-SyntheticInstall Install Driver -ConfirmBackup $approve } 'modified or replaced'
+    Invoke-SyntheticInstall Uninstall Driver
+    $oldIni=$fixture::Identity($ini)
+    Assert-Case ($prompts.Count -eq 0 -and $fixture::Identity($driver) -ceq $oldDriver -and
+        ![IO.File]::Exists($menu) -and ![IO.File]::Exists($driverState) -and
+        [IO.File]::ReadAllText($ini,$ansi) -ceq $original) 'Modified DLL left behind by uninstall'
+    Assert-Rejection { Invoke-SyntheticInstall Install Driver } 'outside this installation'
+    Assert-Rejection { Invoke-SyntheticInstall Install Driver -ConfirmBackup { return $false } } 'cancel'
+    Assert-Case ($fixture::Identity($driver) -ceq $oldDriver -and $fixture::Identity($ini) -ceq $oldIni -and
+        ![IO.File]::Exists($menu) -and ![IO.File]::Exists($driverState) -and
+        ![IO.Directory]::GetFiles($system,'*.bak').Length -and (Test-NoResidue)) 'Cancelled recovery changes nothing'
+
+    # Deleting the prior INI fails after both replacements and the receipt
+    # have been published. Even the original file identities must be restored.
+    $readonly=[IO.File]::GetAttributes($ini)
+    try {
+        [IO.File]::SetAttributes($ini,($readonly -bor [IO.FileAttributes]::ReadOnly))
+        Assert-Rejection { Invoke-SyntheticInstall Install Driver -ConfirmBackup $approve } 'Access failed'
+    } finally { [IO.File]::SetAttributes($ini,$readonly) }
+    Assert-Case ($prompts.Count -eq 1 -and $fixture::Identity($driver) -ceq $oldDriver -and
+        $fixture::Identity($ini) -ceq $oldIni -and ![IO.File]::Exists($menu) -and ![IO.File]::Exists($driverState) -and
+        ![IO.Directory]::GetFiles($system,'*.bak').Length -and (Test-NoResidue)) 'Failed recovery restores the original DLL and INI'
+    $prompts.Clear()
+    $result=Invoke-SyntheticInstall Install Driver -ConfirmBackup $approve
+    $savedDll=[IO.Directory]::GetFiles($system,'VulkanDrv.dll.*.bak')
+    Assert-Case ($prompts.Count -eq 1 -and $prompts[0].Contains('VulkanDrv.dll') -and !$prompts[0].Contains('VulkanMenu.u') -and
+        $savedDll.Length -eq 1 -and $result.Contains($savedDll[0]) -and $fixture::Identity($savedDll[0]) -ceq $oldDriver) 'Confirm and log the preserved DLL'
+    Assert-Case ((Invoke-SyntheticInstall Status Driver) -ceq '0.1.0' -and [IO.File]::ReadAllText($driver) -ceq 'driver fixture' -and
+        [IO.File]::ReadAllText($menu) -ceq 'menu fixture' -and [IO.File]::ReadAllText($ini,$ansi) -ceq $activated) 'Recovered driver and menu have a valid receipt'
+    Invoke-SyntheticInstall Uninstall Driver
+    Invoke-SyntheticInstall Install Driver
+    Invoke-SyntheticInstall Uninstall Driver
+    Assert-Case ($fixture::Identity($savedDll[0]) -ceq $oldDriver -and ![IO.File]::Exists($driver) -and
+        ![IO.File]::Exists($menu) -and ![IO.File]::Exists($driverState) -and [IO.File]::ReadAllText($ini,$ansi) -ceq $original -and
+        [IO.File]::ReadAllText($options) -ceq 'Keep Vulkan preferences.') 'Clean reinstall leaves the backup and game preferences intact'
+
+    # Unmanaged files with identical bytes still belong to their original owner.
+    [IO.File]::Copy("$pkg\Driver\VulkanDrv.dll",$driver)
+    [IO.File]::Copy("$pkg\Driver\VulkanMenu.u",$menu)
+    $matchingDriver=$fixture::Identity($driver)
+    $matchingMenu=$fixture::Identity($menu)
+    $prompts.Clear()
+    $result=Invoke-SyntheticInstall Install Driver -ConfirmBackup $approve
+    Assert-Case ($prompts.Count -eq 1 -and $prompts[0].Contains('VulkanDrv.dll') -and $prompts[0].Contains('VulkanMenu.u') -and
+        (Invoke-SyntheticInstall Status Driver) -ceq '0.1.0') 'One confirmation covers both existing files'
+    Invoke-SyntheticInstall Uninstall Driver
+    $secondDll=@([IO.Directory]::GetFiles($system,'VulkanDrv.dll.*.bak') | Where-Object { $_ -cne $savedDll[0] })
+    $savedMenu=[IO.Directory]::GetFiles($system,'VulkanMenu.u.*.bak')
+    Assert-Case ($secondDll.Length -eq 1 -and $savedMenu.Length -eq 1 -and $result.Contains($secondDll[0]) -and
+        $result.Contains($savedMenu[0]) -and $fixture::Identity($savedMenu[0]) -ceq $matchingMenu -and
+        $fixture::Identity($secondDll[0]) -ceq $matchingDriver -and $fixture::Identity($savedDll[0]) -ceq $oldDriver -and
+        ![IO.File]::Exists($driver) -and ![IO.File]::Exists($menu) -and (Test-NoResidue)) 'Another recovery keeps each original under a unique name'
+    foreach ($backup in $savedDll[0],$secondDll[0],$savedMenu[0]) { [IO.File]::Delete($backup) }
+
     Invoke-SyntheticInstall Install Driver
     # Simulate the game's read handles and exclusive INI access. Status
     # should never ask for write/delete access or try to read the live INI.

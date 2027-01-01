@@ -48,7 +48,8 @@ namespace Hamm {
         readonly string component, mode, game, package, system, receiptPath;
         readonly Asset[] assets;
         readonly bool reinstall;
-        string packageId, assetId;
+        readonly Func<string,bool> confirmBackup;
+        string packageId, assetId, backupSuffix;
         Version installed, release;
         byte[] entropy;
         Lease receipt;
@@ -78,7 +79,7 @@ namespace Hamm {
             return full;
         }
 
-        LocalInstall(string root,string mode,string component,string game,bool reinstall) {
+        LocalInstall(string root,string mode,string component,string game,bool reinstall,Func<string,bool> confirmBackup) {
             switch(component) {
                 case "Driver": assets=Driver; break;
                 case "Lab": assets=Lab; break;
@@ -91,6 +92,9 @@ namespace Hamm {
                 throw new ArgumentException("Update and Status are available for Driver only.");
             if(reinstall && mode!="Update")
                 throw new ArgumentException("Reinstall requires -Mode Update -Component Driver.");
+            if(confirmBackup!=null && (assets!=Driver || mode!="Install"))
+                throw new ArgumentException("BackupExisting requires -Mode Install -Component Driver.");
+            this.confirmBackup=confirmBackup;
             this.component=component; this.mode=mode; this.reinstall=reinstall;
             this.game=LocalFolder(game);
             package=LocalFolder(root);
@@ -101,8 +105,9 @@ namespace Hamm {
             receiptPath=Path.Combine(system,".ut2004-option-"+component+".dat");
         }
 
-        internal static string Run(string root,string mode,string component,string game,bool reinstall) {
-            var op=new LocalInstall(root,mode,component,game,reinstall);
+        internal static string Run(string root,string mode,string component,string game,bool reinstall,
+                                   Func<string,bool> confirmBackup=null) {
+            var op=new LocalInstall(root,mode,component,game,reinstall,confirmBackup);
             try { return op.Execute(); }
             catch(Exception e) {
                 if(!op.Rollback())
@@ -213,7 +218,7 @@ namespace Hamm {
         }
 
         sealed class Change {
-            internal string Dest, Hash;
+            internal string Dest, Hash, Backup;
             internal Lease Prior, Source, Staged;
             internal int Index;
             internal bool Published, Moved;
@@ -236,8 +241,9 @@ namespace Hamm {
                 throw new IOException("Use separate game and package folders.");
             string dest=Path.Combine(folder,a.Name);
             bool replaceLab=owned && ((upgradeLab && (i==1 || i==2)) || (assets==Lab && mode=="Install" && i==4));
+            bool canBackup=confirmBackup!=null && receipt==null;
             Lease current;
-            try { current=Open(dest,true,uninstall || update || a.Legacy || replaceLab); }
+            try { current=Open(dest,true,uninstall || update || a.Legacy || replaceLab || canBackup); }
             catch(IOException) {
                 if(!a.Cache || (a.Legacy && upgradeLab))throw;
                 // The game can create its own cache. Never take ownership of it.
@@ -249,10 +255,11 @@ namespace Hamm {
                 return null;
             }
             if(current==null && update)throw new IOException("Missing installed driver file. "+dest);
-            if(current!=null && assets==Driver && !owned)
-                throw new IOException("Driver file exists outside this installation. "+dest);
+            if(current!=null && assets==Driver && !owned && !canBackup)
+                throw new IOException("Driver file exists outside this installation. "+dest+
+                    " Use the installer's backup option or move this file to a safe location first.");
             string hash=null;
-            if(current!=null) {
+            if(current!=null && !canBackup) {
                 hash=current.Sha();
                 bool same=owned && id==current.Id+"/"+hash;
                 if(uninstall) {
@@ -269,6 +276,15 @@ namespace Hamm {
             if(source==null)return null;
             string digest=source.Sha();
             AssertAsset(source,digest,assets==Dlss);
+            // Even a byte-identical unmanaged file belongs to the user. Move the
+            // original aside and record only the newly staged file in the receipt.
+            if(current!=null && canBackup) {
+                if(backupSuffix==null)
+                    backupSuffix="."+DateTime.Now.ToString("yyyy-MM-dd_HHmmss",System.Globalization.CultureInfo.InvariantCulture)+
+                        "_"+Guid.NewGuid().ToString("N").Substring(0,6)+".bak";
+                return new Change{Index=i,Source=source,Hash=digest,Dest=dest,Prior=current,
+                                  Backup=dest+backupSuffix};
+            }
             if(mode=="Install" && assets==Driver && owned && !id.EndsWith("/"+digest,StringComparison.Ordinal))
                 throw new IOException("Repair requires the original package files for the installed version.");
             if(current!=null && !update) {
@@ -310,9 +326,9 @@ namespace Hamm {
             foreach(var change in pending) {
                 if(change.Published)continue;
                 if(change.Prior!=null) {
-                    change.Prior.Move(Lease.Temporary(change.Dest));
+                    change.Prior.Move(change.Backup??Lease.Temporary(change.Dest));
                     change.Moved=true;
-                    deletePlan.Add(change.Prior);
+                    if(change.Backup==null)deletePlan.Add(change.Prior);
                 }
                 change.Staged.Move(change.Dest);
                 change.Published=true;
@@ -382,6 +398,13 @@ namespace Hamm {
                 Change change=PlanAsset(i,upgradeLab);
                 if(change!=null)writes.Add(change);
             }
+            // Confirm once, after preflight and before any writes. The leases
+            // keep the exact files shown in the prompt pinned through commit.
+            var backups=new List<string>();
+            foreach(var change in writes)if(change.Backup!=null)backups.Add(change.Backup);
+            string paths=String.Join(Environment.NewLine,backups);
+            if(backups.Count!=0 && !confirmBackup(paths))
+                throw new OperationCanceledException("Installation cancelled. No files were changed.");
             if(upgradeLab) {
                 ownership.Remove(0);
                 ownership.Remove(3);
@@ -402,7 +425,8 @@ namespace Hamm {
             // Publish the INI last on install, restore it before removing binaries on uninstall.
             if(iniBytes!=null)Stage(new Change{Dest=iniPath,Prior=ini}).WriteState(iniBytes);
             Commit();
-            if(!uninstall)return mode+" complete. Wrote "+written+" files.";
+            if(!uninstall)return mode+" complete. Wrote "+written+" files."+
+                (backups.Count==0?"":Environment.NewLine+"Original files saved in"+Environment.NewLine+paths);
             return "Uninstalled. Removed "+(deletePlan.Count-1-pending.Count)+
                    " files. Preserved "+preserved+" modified or replaced files.";
         }

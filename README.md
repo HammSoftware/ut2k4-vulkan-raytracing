@@ -2,7 +2,7 @@
 
 **A native Vulkan renderer for Unreal Tournament 2004.** Select Vulkan in the game's Display menu to add ray-traced reflections, indirect lighting, contact shadows and NVIDIA DLSS to the maps you already play.
 
-[Download 0.1.2 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.2/Vulkan-for-UT2K4-v0.1.2-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
+[Download 0.1.3 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.3/Vulkan-for-UT2K4-v0.1.3-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
 
 ![Two UT2004 fighters in the mirror chamber at DM-VulkanLab](docs/screenshots/vulkan-lab.png)
 
@@ -39,7 +39,7 @@ This build installs, checks, updates and removes files directly in **Vulkan for 
 
 ![The installer showing the Vulkan driver, NVIDIA runtime and Test map as separate options](docs/screenshots/installer.png)
 
-Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.2** and confirm the restart.
+Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.3** and confirm the restart.
 
 ![Selecting the Vulkan renderer in the UT2004 Display menu](docs/screenshots/display.png)
 
@@ -81,7 +81,9 @@ Six test rooms share a central corridor. Start at **02 Mirror** and switch refle
 
 ## Update or uninstall
 
-The original 0.1.0 and 0.1.1 launchers use PowerShell. To switch to the new installer, extract the full new package once and run its EXE. You can keep your existing driver installation. The old launcher's update button only updates the driver and menu.
+To get the new installer, extract the full ZIP into a fresh folder outside UT2004 and run its EXE. The in-app updater replaces only the driver and menu. You can keep your existing installation.
+
+If a previous uninstall left a modified `VulkanDrv.dll` or `VulkanMenu.u` behind, select **Install…**. Review the backup names and choose **Back up & install**. The installer keeps the originals as dated `.bak` files in `System` and installs fresh copies. **Cancel** leaves everything unchanged. Open **View log** for the result and backup names. **Copy details** includes local paths, so review them before sharing.
 
 **About** shows the installer version. The **Vulkan driver** row shows the installed version. Enter `VULKANVERSION` in the game console to check which driver is loaded.
 
@@ -93,7 +95,7 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 ## Known limits and feedback
 
-This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.2/RayTracing/README.md) for details.
+This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.3/RayTracing/README.md) for details.
 
 The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004.ini`. This can conflict with other menu mods. Uninstall restores the previous controller and renderer if the Vulkan entries are still selected.
 

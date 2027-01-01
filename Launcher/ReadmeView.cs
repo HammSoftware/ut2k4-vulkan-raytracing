@@ -50,7 +50,7 @@ namespace Hamm {
         bool hot;
         double wheelRemainder;
 
-        internal ReadmeView(float scale,Rectangle bounds) {
+        internal ReadmeView(float scale,Rectangle bounds,string details=null) {
             zoom=scale;
             AccessibleName="Readme";
             AccessibleRole=AccessibleRole.Document;
@@ -64,7 +64,12 @@ namespace Hamm {
                 Position(offset);
             };
             body.MouseWheel+=delegate(object sender,MouseEventArgs e) { OnMouseWheel(e); };
-            body.Rtf=Format(LoadText());
+            if(details==null)body.Rtf=Format(LoadText());
+            else {
+                AccessibleName=body.AccessibleName="Activity details";
+                BackColor=body.BackColor=Ink.Card;
+                body.Rtf=Format(details,true);
+            }
             using(var g=body.CreateGraphics())body.ZoomFactor=scale*96f/g.DpiY;
             Position(0);
         }
@@ -196,7 +201,7 @@ namespace Hamm {
             }
         }
 
-        static string Format(string source) {
+        static string Format(string source,bool plain=false) {
             var r=new StringBuilder(@"{\rtf1\ansi\deff0\uc1{\fonttbl{\f0 Segoe UI;}{\f1 Segoe UI Semibold;}{\f2 Consolas;}}{\colortbl;");
             foreach(Color c in new[]{Ink.White,Ink.Grey,Ink.Mint,Ink.Hint})
                 r.Append(@"\red").Append(c.R).Append(@"\green").Append(c.G).Append(@"\blue").Append(c.B).Append(';');
@@ -204,9 +209,10 @@ namespace Hamm {
             foreach(string raw in source.Split('\n')) {
                 string line=raw.Trim();
                 // The embedded fallback also contains the GitHub screenshot gallery.
-                if(line.Length==0 || line.StartsWith("!["))continue;
+                if(line.Length==0 || (!plain && line.StartsWith("![")))continue;
                 r.Append(@"\pard\plain\f0\fs23\cf2\ri180\sa155 ");
-                if(line.StartsWith("# ")||line.StartsWith("## ")) {
+                if(plain)Literal(r,line);
+                else if(line.StartsWith("# ")||line.StartsWith("## ")) {
                     r.Append(line.StartsWith("# ")?@"\f1\cf1\fs40 " : @"\f1\cf3\fs30\sb160 ");
                     Literal(r,line.TrimStart('#',' '));
                 } else if(line.StartsWith("**") && line.EndsWith("**") && line.Length>4) {

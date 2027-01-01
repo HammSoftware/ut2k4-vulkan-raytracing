@@ -241,9 +241,9 @@ try {
     $null=New-Item -ItemType Directory -Path "$fake\System"
     [IO.File]::WriteAllText("$fake\System\UT2004.exe",'Not an executable')
     $run=$installer.GetMethod('Run',$flags)
-    Assert-UpdateTest ($run.Invoke($null,@("$sandbox\valid",'Status','Driver',$fake)) -ceq 'NONE') 'Status with staged files only'
+    Assert-UpdateTest ($run.Invoke($null,@("$sandbox\valid",'Status','Driver',$fake,$null)) -ceq 'NONE') 'Status with staged files only'
     Assert-UpdateRejected {
-        $run.Invoke($null,@("$sandbox\valid",'Update','Driver',$fake))
+        $run.Invoke($null,@("$sandbox\valid",'Update','Driver',$fake,$null))
     } 'No driver installation receipt|Close UT2004 and UnrealEd' 'Update rejects unowned game'
     Assert-UpdateRejected {Invoke-Updater Apply @($fake)} 'No local upgrade available' 'Local update requires an installed driver'
     Assert-UpdateTest ([IO.Directory]::GetFiles("$fake\System").Length -eq 1) 'No files installed without a receipt'

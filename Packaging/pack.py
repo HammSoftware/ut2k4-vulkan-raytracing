@@ -78,7 +78,7 @@ Benchmark/Route/build.ps1 Benchmark/Route/compare.html Benchmark/Route/compare.p
 Benchmark/Route/README.md Benchmark/Route/report.py Benchmark/Route/test_route.py
 Benchmark/Route/HammRoute/Classes/Eye.uc Benchmark/Route/HammRoute/Classes/Run.uc
 Benchmark/Route/HammRoute/Classes/Stills.uc
-Launcher/build.ps1 Launcher/Controls.cs Launcher/Dialogs.cs Launcher/ReadmeView.cs Launcher/Hamm.manifest
+Launcher/build.ps1 Launcher/Controls.cs Launcher/Dialogs.cs Launcher/Activity.cs Launcher/ReadmeView.cs Launcher/Hamm.manifest
 Launcher/Launcher.cs Launcher/Preview.cs Launcher/preview.ps1 Launcher/preview.py
 Launcher/LocalInstall.cs Launcher/Lease.cs Launcher/InstallIni.cs Launcher/InstallAuth.cs Launcher/GameBuild.cs
 Launcher/Settings.cs Launcher/test_startup.py Launcher/test_updates.ps1 Launcher/Updates.cs

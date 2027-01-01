@@ -159,6 +159,8 @@ For automation, run the packaged `Vulkan for UT2K4.exe` with the arguments below
 
 Status verifies both driver files and returns `NONE`, `LEGACY` or `x.y.z`. The second command explicitly replaces a local build with another build of the exact same version. Both INI files retain their current settings. The same ownership checks and rollback apply. Use `-Mode Install` or `-Mode Uninstall` with `-Component Driver`, `-Component Lab` or `-Component DLSS` to manage an individual component.
 
+With no driver receipt, a plain install refuses to overwrite an existing driver or menu. The GUI offers to back up the originals. The equivalent explicit CLI flag is `-Mode Install -Component Driver -Game "D:\Games\UT2004" -BackupExisting`. The transaction retains the originals under unique names next to the files and reports the paths. The new receipt covers only the newly installed files. A failed transaction restores the original names.
+
 ## Targeted checks
 
 Run the following from the repository root with Windows PowerShell 5.1. The installer suite uses temporary fixtures. The updater suite uses the built installer and synthetic downloads without contacting GitHub.
@@ -167,6 +169,7 @@ Run the following from the repository root with Windows PowerShell 5.1. The inst
 .\Tools\test_installer.ps1
 .\Launcher\test_updates.ps1
 python.exe -B Launcher/test_startup.py
+python.exe -B Launcher/test_startup.py --recovery-game 'D:\Games\UT2004' 'Dist\Vulkan for UT2K4\Vulkan for UT2K4.exe'
 ```
 
 The presentation probe uses an inactive desktop and requires compatible NVIDIA hardware for DLSS and Vulkan ray queries. It checks presentation, depth, camera motion, live changes and window recovery.
