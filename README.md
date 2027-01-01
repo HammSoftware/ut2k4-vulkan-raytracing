@@ -1,23 +1,156 @@
 # Vulkan for UT2K4
 
-**A native Vulkan renderer for Unreal Tournament 2004.** Select Vulkan in the game's Display menu to add ray-traced reflections, indirect lighting, contact shadows and NVIDIA DLSS to the maps you already play.
+**A native Vulkan 1.3 renderer for Unreal Tournament 2004 on Windows.** See the room behind you in a mirror, light from lava on the wall beside it, and softer shadows where objects meet. The driver runs inside UT2004 and adds a Vulkan tab to the game's settings.
 
-[Download 0.1.3 for Windows 11 x64](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.3/Vulkan-for-UT2K4-v0.1.3-Win64.zip) · [Requirements](#requirements) · [Installation](#install-and-start) · [Screenshots](#original-maps)
+[**Download 0.1.3**](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.3/Vulkan-for-UT2K4-v0.1.3-Win64.zip) · [**Compare 15 effects**](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) · [Requirements](#requirements) · [Installation](#install-and-start) · [Original maps](#original-maps)
 
-![Two UT2004 fighters in the mirror chamber at DM-VulkanLab](docs/screenshots/vulkan-lab.png)
+## Compare the effects
 
-UT2004 loads `VulkanDrv.VulkanRenderDevice` as a render device. The driver draws the game directly through Vulkan 1.3. **There is no DirectX or OpenGL wrapper.** The installer adds the renderer to an existing installation of the game. Your current renderer stays selected until you switch.
+[Open the interactive gallery](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) and drag the divider across each scene. Use the arrow keys for fine adjustments, or select a side to see the entire image. The full-size links are especially useful for comparing DLAA and DLSS.
+
+**0.1.3 is the public release.** The gallery was captured with the 0.1.4 development build on a GeForce RTX 4070 Ti. Light shafts, soft bloom, auto exposure, HDR output and the frame time graph are previews of that build.
+
+<!-- showcase:start -->
+<details open>
+<summary><strong>Reflections and materials</strong></summary>
+
+**[Ray-traced reflections](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#game)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; Off → On
+
+Follow the blue rail past the two posts. The mirror shows the corridor behind the camera, including objects outside the main view.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#game"><img width="49%" src="docs/showcase/images/game-left.webp" alt="Ray-traced reflections · Off in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#game"><img width="49%" src="docs/showcase/images/game-right.webp" alt="Ray-traced reflections · On in DM-VulkanLab · Mirror"></a>
+
+**[Reflection depth](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#bounce)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; 1 bounce → 4 bounces
+
+Look at the water below the mirror. With more bounces, a ray can hit the mirror after it hits the pool and pick up the lights behind you.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#bounce"><img width="49%" src="docs/showcase/images/bounce-left.webp" alt="Reflection depth · 1 bounce in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#bounce"><img width="49%" src="docs/showcase/images/bounce-right.webp" alt="Reflection depth · 4 bounces in DM-VulkanLab · Mirror"></a>
+
+**[Reflective metal](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#metal)** &nbsp; · &nbsp; DM-VulkanLab · Surface &nbsp; · &nbsp; Off → On
+
+Look for the opposite wall in the rusty panel on the right. The reflection follows the finish of the metal.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#metal"><img width="49%" src="docs/showcase/images/metal-left.webp" alt="Reflective metal · Off in DM-VulkanLab · Surface"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#metal"><img width="49%" src="docs/showcase/images/metal-right.webp" alt="Reflective metal · On in DM-VulkanLab · Surface"></a>
+
+</details>
+
+<details>
+<summary><strong>Lighting and shadows</strong></summary>
+
+**[Global illumination](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#gi)** &nbsp; · &nbsp; DM-VulkanLab · Surface &nbsp; · &nbsp; Off → On
+
+Light from the lava reaches the side of the white block and the inside of the grate. Ambient occlusion stays off for this RTGI comparison.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#gi"><img width="49%" src="docs/showcase/images/gi-left.webp" alt="Global illumination · Off in DM-VulkanLab · Surface"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#gi"><img width="49%" src="docs/showcase/images/gi-right.webp" alt="Global illumination · On in DM-VulkanLab · Surface"></a>
+
+**[Colour spill](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#light)** &nbsp; · &nbsp; DM-VulkanLab · Light &nbsp; · &nbsp; Off → On
+
+Watch the cool and warm sides of the sphere. RTGI traces one bounce of indirect light from the surrounding surfaces.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#light"><img width="49%" src="docs/showcase/images/light-left.webp" alt="Colour spill · Off in DM-VulkanLab · Light"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#light"><img width="49%" src="docs/showcase/images/light-right.webp" alt="Colour spill · On in DM-VulkanLab · Light"></a>
+
+**[Ambient occlusion](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#ao)** &nbsp; · &nbsp; DM-VulkanLab · Surface &nbsp; · &nbsp; Off → On
+
+Look just above the yellow base. RTAO darkens the lower edges where nearby surfaces block light. RTGI stays off in both shots.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#ao"><img width="49%" src="docs/showcase/images/ao-left.webp" alt="Ambient occlusion · Off in DM-VulkanLab · Surface"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#ao"><img width="49%" src="docs/showcase/images/ao-right.webp" alt="Ambient occlusion · On in DM-VulkanLab · Surface"></a>
+
+**[Light shafts](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#shafts)** &nbsp; · &nbsp; DM-Compressed &nbsp; · &nbsp; Off → On
+
+Look across the catwalk under the lamp on the left. Light shafts make the beam itself visible, like a spotlight in dusty air. RTGI stays on in both shots.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#shafts"><img width="49%" src="docs/showcase/images/shafts-left.webp" alt="Light shafts · Off in DM-Compressed"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#shafts"><img width="49%" src="docs/showcase/images/shafts-right.webp" alt="Light shafts · On in DM-Compressed"></a>
+
+</details>
+
+<details>
+<summary><strong>Display effects</strong></summary>
+
+**[Soft bloom](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#bloom)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; Off → On
+
+Look along the bright cyan trim above the mirror. A faint halo extends past the edges of the light.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#bloom"><img width="49%" src="docs/showcase/images/bloom-left.webp" alt="Soft bloom · Off in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#bloom"><img width="49%" src="docs/showcase/images/bloom-right.webp" alt="Soft bloom · On in DM-VulkanLab · Mirror"></a>
+
+**[Auto exposure](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#exposure)** &nbsp; · &nbsp; DM-VulkanLab · Light &nbsp; · &nbsp; Off → On
+
+See how the dark wall panels and the lit floor change together. The driver adjusts brightness gradually before drawing the HUD.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#exposure"><img width="49%" src="docs/showcase/images/exposure-left.webp" alt="Auto exposure · Off in DM-VulkanLab · Light"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#exposure"><img width="49%" src="docs/showcase/images/exposure-right.webp" alt="Auto exposure · On in DM-VulkanLab · Light"></a>
+
+**[HDR output](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#hdr)** &nbsp; · &nbsp; DM-Rankin · SDR preview &nbsp; · &nbsp; 160 nit reference → 400 nit peak
+
+Both images use the same reduced scale to fit this display. The driver replayed one frame through its scRGB output with reference white and expanded scene highlights. These previews cannot reproduce monitor brightness.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#hdr"><img width="49%" src="docs/showcase/images/hdr-left.webp" alt="HDR output · 160 nit reference in DM-Rankin · SDR preview"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#hdr"><img width="49%" src="docs/showcase/images/hdr-right.webp" alt="HDR output · 400 nit peak in DM-Rankin · SDR preview"></a>
+
+</details>
+
+<details>
+<summary><strong>NVIDIA rendering modes</strong></summary>
+
+**[DLSS Super Resolution](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#quality)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; Native → DLSS Quality
+
+Compare the oblique ceiling strips and the lettering at full size. Quality mode reconstructs the same output resolution from a smaller input.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#quality"><img width="49%" src="docs/showcase/images/quality-left.webp" alt="DLSS Super Resolution · Native in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#quality"><img width="49%" src="docs/showcase/images/quality-right.webp" alt="DLSS Super Resolution · DLSS Quality in DM-VulkanLab · Mirror"></a>
+
+**[DLAA](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#dlaa)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; Off → DLAA
+
+Look along the slanted rails. DLAA smooths edges at the full output resolution. Both images are stored losslessly.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#dlaa"><img width="49%" src="docs/showcase/images/dlaa-left.webp" alt="DLAA · Off in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#dlaa"><img width="49%" src="docs/showcase/images/dlaa-right.webp" alt="DLAA · DLAA in DM-VulkanLab · Mirror"></a>
+
+**[Frame Generation](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#rates)** &nbsp; · &nbsp; DM-VulkanLab · FPS counter &nbsp; · &nbsp; Off → 2×
+
+Watch the FPS counter. The additional gen FPS line includes generated frames. These are individual samples. A still image cannot demonstrate smoothness.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#rates"><img width="49%" src="docs/showcase/images/rates-left.webp" alt="Frame Generation · Off in DM-VulkanLab · FPS counter"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#rates"><img width="49%" src="docs/showcase/images/rates-right.webp" alt="Frame Generation · 2× in DM-VulkanLab · FPS counter"></a>
+
+</details>
+
+<details>
+<summary><strong>Ultrawide and frame timing</strong></summary>
+
+**[Ultrawide view](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#wide)** &nbsp; · &nbsp; DM-VulkanLab · Horizontal+ &nbsp; · &nbsp; 16:9 → 32:9
+
+The central view keeps the same height. Slide across the side areas to see how much more of the room fits at 32:9. The 16:9 capture is centred at its original proportions.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#wide"><img width="49%" src="docs/showcase/images/wide-left.webp" alt="Ultrawide view · 16:9 in DM-VulkanLab · Horizontal+"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#wide"><img width="49%" src="docs/showcase/images/wide-right.webp" alt="Ultrawide view · 32:9 in DM-VulkanLab · Horizontal+"></a>
+
+**[Frame time graph](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; Off → On
+
+Look at the lower right. Teal tracks game frame time and gold tracks GPU time. The first grid line marks 16.7 ms, the budget for 60 game frames per second.
+
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph"><img width="49%" src="docs/showcase/images/graph-left.webp" alt="Frame time graph · Off in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph"><img width="49%" src="docs/showcase/images/graph-right.webp" alt="Frame time graph · On in DM-VulkanLab · Mirror"></a>
+
+</details>
+<!-- showcase:end -->
 
 ## What changes in the game
 
-- **Ultrawide support** includes 21:9 and 32:9 displays. With the game’s Horizontal+ field of view, you see more on either side while keeping the same vertical view.
-- **Ray-traced reflections** show moving players, weapons and scenery in compatible glass, metal and water. Try walking sideways in front of the Lab mirror. You can trace one to four bounces. Two is the default.
-- **Global illumination (RTGI)** lets light bounce once from a nearby surface. At the Lab's Surface station, watch the colour of the lava spill onto the blocks.
-- **Ambient occlusion (RTAO)** adds soft shadows where objects meet. Look under the blocks and along the seams between walls and floors.
-- **DLSS Super Resolution** reconstructs the picture from a lower resolution. **DLAA** smooths edges at the full display resolution. Choose one of these modes to enable **NVIDIA Frame Generation** on supported hardware.
-- **Frame Generation** inserts extra frames between rendered ones. It smooths motion without changing the speed of the game or how often input is sampled. Type `stat fps` in the console to see current and average game FPS. With Frame Generation on, `gen FPS` includes the generated frames accepted for presentation. Your display may show fewer frames. Type `stat fpos` to move the counter.
+- **Ray-traced reflections** show scenery, moving players and weapons on compatible glass, metal and water. Start at two bounces. More bounces can reveal a scene seen through another reflection, at a higher GPU cost. The Classic Sniper Rifle also shows the aiming point in the small red lens.
+- **Global illumination (RTGI)** traces one indirect bounce. **Ambient occlusion (RTAO)** adds contact shadows along seams and under objects. You can enable either independently.
+- **DLSS Super Resolution** reconstructs the output from a smaller input. **DLAA** uses the full output resolution to smooth edges. Choose one of these to enable **NVIDIA Frame Generation** on supported hardware.
+- **Frame Generation** inserts intermediate images. It leaves the simulation and input sampling rate unchanged. Type `stat fps` to see current and average game FPS. With Frame Generation active, `gen FPS` includes generated frames accepted for presentation. Type `stat fpos` to move the counter.
+- **Ultrawide support** includes 21:9 and 32:9. With the game's Horizontal+ setting, you see more on either side while keeping the same vertical view.
 
-With reflections on, the Classic Sniper Rifle also shows the aiming point in the small red lens on the weapon. Your normal zoom controls stay the same.
+UT2004 loads `VulkanDrv.VulkanRenderDevice` directly. The installer leaves your current renderer selected until you switch.
 
 ## Requirements
 
@@ -39,13 +172,24 @@ This build installs, checks, updates and removes files directly in **Vulkan for 
 
 ![The installer showing the Vulkan driver, NVIDIA runtime and Test map as separate options](docs/screenshots/installer.png)
 
-Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan 0.1.3** and confirm the restart.
+Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan** with the version you installed and confirm the restart.
 
 ![Selecting the Vulkan renderer in the UT2004 Display menu](docs/screenshots/display.png)
 
 Open **Settings → Vulkan**, select the effects you want and click **Apply**. Start with two reflection bounces and increase the setting if you have GPU time to spare.
 
-![The in-game Vulkan tab with DLSS, Frame Generation and ray tracing controls](docs/screenshots/settings.png)
+### 0.1.4 development preview
+
+The five additional switches start off. Use **Settings → Vulkan → Apply** to save changes.
+
+- **Frame time graph** plots game frames in teal and measured GPU intervals in gold where timestamps are supported. The first grid line is the 16.7 ms budget for 60 game frames per second. Turn Frame Generation off when comparing scenes.
+- **Soft bloom** gives bright surfaces a faint halo. **Auto exposure** adjusts the scene gradually between dark interiors and bright streets, before drawing the HUD.
+- **Light shafts** make the beam of a supported spotlight visible in the air. Enable RTGI first.
+- **HDR output** requires Windows HDR and a compatible scRGB surface. Enable Windows HDR before starting the game. The driver expands bright scene highlights from the existing 8-bit image into a 16-bit floating-point output. It cannot recover clipped detail. SDR remains available.
+
+The renderer also groups compatible rigid models, reuses texture bindings and narrows mirror work to relevant screen regions. On supported maps, reflections follow sky camera rotation and moving sky meshes, including objects outside the main view. Animated textures and particle layers can differ from the visible sky. With RTGI, recognized materials have distinct highlights and moving characters can cast shadows where their geometry is available.
+
+Saved ray tracing options apply from the first rendered scene, including the startup logo. On NVIDIA systems the renderer can start at native resolution while it checks DLSS and Frame Generation support in the background.
 
 ## DM-VulkanLab
 
@@ -91,7 +235,7 @@ Close UT2004 and UnrealEd, then use **Check for updates** or **Update** in a new
 
 To switch back, choose the previous renderer under **Settings → Display** and restart. If the game cannot start, close it and UnrealEd, then use **Uninstall** in the driver row with the same Windows account. Remove the optional components separately.
 
-Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track installed files and restore the previous settings. Uninstall preserves modified files, `System\VulkanDrv.ini` and logs. Select **View log** if a change fails.
+Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track installed files and restore the previous settings. Uninstall preserves modified files, `System\VulkanDrv.ini`, `System\VulkanLook.ini` and logs. Select **View log** if a change fails.
 
 ## Known limits and feedback
 
