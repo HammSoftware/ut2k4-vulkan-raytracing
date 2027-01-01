@@ -6,7 +6,7 @@
 
 ## Compare the effects
 
-[Open the interactive gallery](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) and drag the divider across each scene. Use the arrow keys for fine adjustments, or select a side to see the entire image. The full-size links are especially useful for comparing DLAA and DLSS.
+[Open the interactive gallery](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) to compare effects. Drag the divider or use the arrow keys for fine adjustments. The ultrawide view has two aspect ratio buttons, and the frame time graph opens on its own.
 
 **0.1.3 is the public release.** The gallery was captured with the 0.1.4 development build on a GeForce RTX 4070 Ti. Light shafts, soft bloom, auto exposure, HDR output and the frame time graph are previews of that build.
 
@@ -127,17 +127,16 @@ Watch the FPS counter. The additional gen FPS line includes generated frames. Th
 
 **[Ultrawide view](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#wide)** &nbsp; · &nbsp; DM-VulkanLab · Horizontal+ &nbsp; · &nbsp; 16:9 → 32:9
 
-The central view keeps the same height. Slide across the side areas to see how much more of the room fits at 32:9. The 16:9 capture is centred at its original proportions.
+Select **16:9** or **32:9** in the gallery to see how much more of the room fits on either side at the same image height.
 
 <a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#wide"><img width="49%" src="docs/showcase/images/wide-left.webp" alt="Ultrawide view · 16:9 in DM-VulkanLab · Horizontal+"></a>
 <a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#wide"><img width="49%" src="docs/showcase/images/wide-right.webp" alt="Ultrawide view · 32:9 in DM-VulkanLab · Horizontal+"></a>
 
-**[Frame time graph](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph)** &nbsp; · &nbsp; DM-VulkanLab · Mirror &nbsp; · &nbsp; Off → On
+**[Frame time graph](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph)** &nbsp; · &nbsp; DM-VulkanLab · Mirror
 
-Look at the lower right. Teal tracks game frame time and gold tracks GPU time. The first grid line marks 16.7 ms, the budget for 60 game frames per second.
+Teal tracks game frame time and gold tracks GPU time. The first grid line marks 16.7 ms, the budget for 60 game frames per second.
 
-<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph"><img width="49%" src="docs/showcase/images/graph-left.webp" alt="Frame time graph · Off in DM-VulkanLab · Mirror"></a>
-<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph"><img width="49%" src="docs/showcase/images/graph-right.webp" alt="Frame time graph · On in DM-VulkanLab · Mirror"></a>
+<a href="https://hammsoftware.github.io/ut2k4-vulkan-raytracing/#graph"><img src="docs/showcase/images/frame-time.png" alt="DM-VulkanLab frame time graph showing 5.4 ms per game frame and 4.5 ms of GPU time"></a>
 
 </details>
 <!-- showcase:end -->
