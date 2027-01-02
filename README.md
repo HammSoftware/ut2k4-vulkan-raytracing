@@ -12,7 +12,7 @@ All packages require [OldUnreal UT2004 patch 3374 RC3](https://github.com/OldUnr
 
 | Platform | Download | Install, update and remove |
 | --- | --- | --- |
-| Windows 11, x64 game | [Universal installer ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Windows-Universal-Installer.zip) | [Installer](#install-and-start) · [Update or uninstall](#update-or-uninstall) |
+| Windows 11, x64 and ARM | [Universal installer ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Windows-Universal-Installer.zip) | [Installer](#install-and-start) · [Update or uninstall](#update-or-uninstall) |
 | Linux x86_64 | [Linux ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Linux-x86_64.zip) | Manual · [English](Packaging/Unix/Linux/START-HERE.txt) · [Deutsch](Packaging/Unix/Linux/ANLEITUNG.txt) |
 | Linux ARM64, including Raspberry Pi 5 | [ARM64 ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Linux-ARM64.zip) | Manual · [English](Packaging/Unix/Linux-ARM64/START-HERE.txt) · [Deutsch](Packaging/Unix/Linux-ARM64/ANLEITUNG.txt) |
 | macOS 12+ on Intel or Apple Silicon | [Mac ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-macOS-Universal.zip) | Manual · [English](Packaging/Unix/macOS/START-HERE.txt) · [Deutsch](Packaging/Unix/macOS/ANLEITUNG.txt) |
@@ -298,7 +298,7 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 | Driver | Main changes |
 | --- | --- |
-| [0.2.0](releases/v0.2.0.md) | Linux x86_64 and macOS Universal packages. CTF-Paydor Alpha 3 lighting and door support. Additional downloads for Linux ARM64 and the universal Windows installer. |
+| [0.2.0](releases/v0.2.0.md) | Linux x86_64 and macOS Universal packages. Additional downloads for Linux ARM64 and the universal Windows installer. |
 | [0.1.4](releases/v0.1.4.md) | Radeon FSR 3.1, Intel XeSS and FSR frame generation on Windows. GPU-specific settings, bloom, auto exposure, light shafts, HDR and the frame time graph. |
 | [0.1.3](releases/v0.1.3.md) | Backup and reinstall for modified driver files. |
 | [0.1.2](releases/v0.1.2.md) | Built-in Windows installer and game build checks. |
