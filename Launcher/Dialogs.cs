@@ -114,7 +114,7 @@ namespace Hamm {
                 Ink.Label(g,"GitHub",36,137,129,30,15,Ink.Grey);
                 Ink.Label(g,"The renderer uses parts of UrGLDrv by the urPackage contributors.",
                     28,198,490,28,15,Ink.White);
-                Ink.Label(g,"NVIDIA RTX™ · DLSS and NGX SDKs",
+                Ink.Label(g,"NVIDIA DLSS / NGX, AMD FidelityFX and Intel XeSS",
                     28,224,486,26,15,Ink.Grey);
                 Ink.Label(g,"Project source code is licensed under the Mozilla Public License 2.0.",
                     28,249,490,26,15,Ink.Grey);

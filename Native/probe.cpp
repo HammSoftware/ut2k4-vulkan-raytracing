@@ -2,6 +2,7 @@
 // texturing, ray queries and NGX with a moving foreground rectangle.
 #include <windows.h>
 #include "Renderer.h"
+#include <algorithm>
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -65,6 +66,23 @@ int mipProbe(){
         previous=b;
     }
     if(blended<2||previous<245)return 62;
+    {
+        // Force rehash and selective upload, then discard a deferred image
+        // and reuse that ID as both a target and a changed texture.
+        for(uint64_t id=100;id<200;++id)r.texture(id,{1,1},&red,true,true);
+        r.texture(201,{1024,512},std::vector<uint32_t>(1024*512,blue),true,true);
+        r.texture(202,{1024,512},std::vector<uint32_t>(1024*512,red),true,true);
+        d.texture=201;
+        if(sample(.5f)!=blue)return 217;
+        r.forget(202);r.target(202,{64,64});
+        r.texture(202,{1,1},&red,true,true);
+        r.texture(202,{1,1},&green,true,true);
+        d.texture=202;
+        if(sample(.5f)!=green||sample(.5f)!=green)return 218;
+        for(uint64_t id=100;id<=202;++id)r.forget(id);
+        d.texture=4;
+        puts("Selective uploads, replacement, rehash and pending texture removal passed");
+    }
     if(r.supportsBC()){
         // Change format while keeping the dimensions and number of mips.
         // The odd-sized RGBA upload also exercises staging alignment.
@@ -249,6 +267,31 @@ int surfaceProbe(){
         r.readback(pixels.data(),uint32_t(pixels.size()));
         if(!rgbClose(pixels[32*96+16],96,0,0)||!rgbClose(pixels[32*96+48],255,255,255)||
            !rgbClose(pixels[32*96+80],0,0,96))return 80;
+    }
+    {
+        // Compare ordinary draws to the retained instance pipeline at every
+        // pixel. Alternate sides so both style binding transitions are used.
+        for(auto& p:v)p.color=0xff405080;
+        auto shared=std::make_shared<const RasterMesh>(v,4,ix,6);
+        for(int side=0;side<=1;++side){
+            Draw tiles[3]{};
+            for(int i=0;i<3;++i){
+                auto& b=tiles[i];
+                b.mesh=shared;b.count=4;b.indexCount=6;
+                b.current=at(float(i-1)*.66f);b.previous=at(float(i-1)*.35f);
+                b.texture=(i==2-2*side)?2:4;
+            }
+            r.frame(nullptr,0,tiles,3,false);
+            r.readback(pixels.data(),uint32_t(pixels.size()));
+            const auto oneByOne=pixels;
+            if(!rgbClose(oneByOne[32*96+48],128,80,64))return 214;
+            for(auto& b:tiles)b.opaqueCoverage=true;
+            if(!tiles[side].joinsRigid(tiles[side+1]))return 215;
+            r.frame(nullptr,0,tiles,3,false);
+            r.readback(pixels.data(),uint32_t(pixels.size()));
+            if(pixels!=oneByOne)return 216;
+        }
+        puts("Rigid instancing: matching per-vertex colour, transforms and style rebinding passed");
     }
     ix[5]=4;
     strips[0].terrainIndices=std::make_shared<const TerrainIndices>(std::vector<uint16_t>(ix,ix+6));
@@ -811,6 +854,30 @@ int distanceProbe(){
     }
     printf("Distance: %u/%u samples outside directional-light tolerance\n",errors,total);
     if(r.stats().queryFrames!=8||errors)return 67;
+    // At 5120 UU an oblique wall seen through a scope can span several
+    // pixels per D32 step. Vary both the footprint and the subpixel phase.
+    // No other surface exists here, so all contact darkening is spurious.
+    const auto unzoomed=scene.worldToClip;
+    total=0;
+    for(float zoom:{18.f,36.f,64.f})for(int frame=0;frame<4;++frame){
+        auto& vp=scene.worldToClip;
+        vp=unzoomed;
+        for(int i=0;i<16;++i)if(i%4<2)vp.column[i]*=zoom;
+        vp.column[12]+=(frame-1.5f)*72.f;
+        Draw d{vp,vp,0,6};
+        d.relight=true;
+        d.opaqueCoverage=(frame%2)==0;
+        r.frame(v,6,&d,1,false,nullptr,0,&scene);
+        r.readback(pixels.data(),uint32_t(pixels.size()));
+        for(unsigned y=2;y<height-2;++y)for(unsigned x=width/8;x<7*width/8;++x){
+            const unsigned red=pixels[y*width+x]&255;
+            errors+=red<131||red>137;
+            ++total;
+        }
+    }
+    scene.worldToClip=unzoomed;
+    printf("Distance: %u/%u zoomed samples outside directional-light tolerance\n",errors,total);
+    if(errors)return 242;
     // At the last camera, the centre ray hits (7383,-2147,5433). Keep its
     // lamp last, behind enough near lights to overflow the former list.
     Draw wall{scene.worldToClip,scene.worldToClip,0,6};
@@ -1072,7 +1139,7 @@ bool impactSeries(Renderer& r,RayScene* scene,std::vector<uint32_t>& image){
     return true;
 }
 
-int generationProbe(unsigned multiplier){
+int generationProbe(unsigned multiplier,bool object=false){
     // NGX discovery looks in the working directory. Allow invoking this
     // standalone probe from the source root using its bundled DLL pair.
     auto runtime=[](){
@@ -1087,7 +1154,7 @@ int generationProbe(unsigned multiplier){
             exe[length]=0;
             if(length)SetCurrentDirectoryW(exe);
         }
-        if(!runtime())throw std::runtime_error("FG probe needs nvngx_dlss.dll and nvngx_dlssg.dll together in the working directory or beside probe.exe");
+
     }
     Options opt{};opt.resolution=Quality::Quality;opt.generation=multiplier;
     Renderer r({1920,1080},opt);
@@ -1136,6 +1203,9 @@ int generationProbe(unsigned multiplier){
         Draw b[]={{at(0),at(0),0,6},{at(x),at(x-.035f),6,6},
                   {now,last,12,6},{now,last,18,18},{now,last,42,12},{at(0),at(0),36,6}};
         b[1].current.column[0]=b[1].previous.column[0]=.2f;
+        // A screen-height bar crossing a uniform background can trigger
+        // FSR scene-change detection. Also measure a finite moving object.
+        if(object)b[1].current.column[5]=b[1].previous.column[5]=.22f;
         b[3].layers=Draw::Projector|Draw::ModulateDecal;
         b[3].blend=1;b[3].staticProjector=true;b[3].zWrite=false;b[3].depthBias=1;
         b[4].layers=Draw::Projector;
@@ -1152,7 +1222,7 @@ int generationProbe(unsigned multiplier){
         }
     }
     auto st=r.stats();
-    printf("NGX generation %ux: %u DLSS, %u generated\n",st.generation,st.dlssFrames,st.generated);
+    printf("Frame generation %ux: %u resolved, %u generated\n",st.generation,st.dlssFrames,st.generated);
     auto centre=[&](){
         uint32_t n=0,total=0;
         for(unsigned x=0;x<1920;x++)if((pixels[540*1920+x]&255)>160){total+=x;n++;}
@@ -1162,7 +1232,7 @@ int generationProbe(unsigned multiplier){
     const float real=centre();
     r.readGenerated(pixels.data(),uint32_t(pixels.size()));
     const float between=centre();
-    printf("NGX moving rectangle centre: interpolated %.2f real %.2f\n",between,real);
+    printf("Generated moving rectangle centre: interpolated %.2f real %.2f\n",between,real);
     if(!(real>1400&&between<real-2&&between>real-33.6f))return 33;
     // No synthetic persistence once UE2 stops submitting the projectors.
     Draw empty{at(0),at(0),0,6};
@@ -1205,6 +1275,47 @@ int generationProbe(unsigned multiplier){
 
 // The rasterizer sees only a grey panel. The chart and the moving blocker
 // exist exclusively in the ray scene behind the eye, at different depths.
+int skyProbe(){
+    constexpr unsigned width=64,face=RayMaterials::skyEdge*RayMaterials::skyEdge;
+    Renderer r({width,width},{});
+    if(!r.stats().supportsQueries)return 33;
+    constexpr uint32_t white=0xffffffff,grey=0xff606060;
+    r.atlas({1,1},&white);
+    // Look along +X at a mirror. The only solid geometry is behind it.
+    RayScene scene;
+    scene.worldToClip={{0,0,1,1, 1,0,0,0, 0,1,0,0, 0,0,-1,0}};
+    scene.level={{20,-4,-4,white},{20,4,-4,white},{20,0,4,white}};
+    auto& m=scene.surfaces;
+    m.mirrors.push_back({{-1,0,0},10,{10,-8,-8},{10,8,8}});
+    Draw d{scene.worldToClip,scene.worldToClip,0,6};
+    Vertex v[6]{};
+    unsigned n=0;
+    for(int q:{0,1,2,2,1,3})v[n++]={10,q&1?10.f:-10.f,q&2?10.f:-10.f,0,0,grey};
+    std::vector<uint32_t> pixels(width*width);
+    auto sample=[&](){
+        r.frame(v,6,&d,1,false,nullptr,0,&scene);
+        r.readback(pixels.data(),uint32_t(pixels.size()));
+        auto c=pixels[(width+1)*(width/2)];
+        printf("Sky centre %08x\n",c);
+        return c;
+    };
+    m.sky.assign(6*face,white);
+    std::fill_n(m.sky.begin()+face,face,0xff0000ffu); // -X
+    std::fill_n(m.sky.begin()+3*face,face,0xffff0000u); // -Y
+    if(!rgbClose(sample(),241,0,0))return 241;
+    std::fill_n(m.sky.begin()+face,face,0xff00ff00u);
+    ++m.skyRevision;
+    if(!rgbClose(sample(),0,246,0))return 242;
+    m.skyRotation={{0,1,0,0, -1,0,0,0, 0,0,1,0, 0,0,0,1}}; // +90 yaw takes -X to -Y.
+    ++m.skyRevision;
+    if(!rgbClose(sample(),0,0,251))return 243;
+    m.sky.clear();
+    ++scene.revision;
+    if(!rgbClose(sample(),96,96,96))return 244;
+    puts("Sky: live texels, yaw and map fallback passed");
+    return 0;
+}
+
 int mirrorProbe(){
     constexpr int width=128;
     Renderer r({width,width},{});
@@ -1430,6 +1541,35 @@ int mirrorProbe(){
     sight(true);
     if(channel(64,2)<100||channel(64,1)>40)return 207;
     puts("Sniper: local pose, other actor, reduced zoom and moving target passed");
+    // Lighting on the blue electronic sight must not wash out the HUD.
+    // Use the display's BC1 background colour and a simulated white mark.
+    constexpr uint32_t backlight=0xffbd7e3b;
+    r.texture(92,{1,1},&backlight,true,true);
+    r.texture(93,{1,1},&white,true,true);
+    d[1].surface=Draw::LightningDisplay|Draw::HalfReflection;
+    d[1].texture=92;
+    d[1].emissive=true;
+    for(int k=0;k<6;++k){
+        auto& p=v[k+6];
+        p.u=(257.f+136.f*p.x/5.f)/512.f;
+        p.v=(350.5f+136.f*p.y/5.f)/512.f;
+    }
+    sample(2);
+    const auto skyBlue=center(64);
+    for(unsigned k=6;k<12;++k)scene.transient[k].x-=8;
+    sample(2);
+    printf("Lightning: backstop %08x, actor %08x, side %08x\n",skyBlue,center(64),center(96));
+    if(channel(64,1)<135||channel(64,2)<120||channel(64,0)>110||
+       channel(96,2)<120||channel(96,1)>75||skyBlue!=center(96))return 239;
+    d[1].texture=93;
+    sample(2);
+    if(center(64)!=white||center(96)!=white)return 240;
+    d[1].texture=92;
+    d[1].environment=false;
+    d[1].surface=Draw::LightningDisplay;
+    sample(2);
+    if(center(64)!=center(96)||channel(64,2)<238||channel(64,1)<180)return 241;
+    puts("Lightning Gun: sight tracking, tint, overlay and untraced readout passed");
     return 0;
 }
 
@@ -1677,9 +1817,11 @@ int main(int argc,char** argv){
         if(!strcmp(name,"Mips"))return argc==2?mipProbe():2;
         if(!strcmp(name,"Surfaces"))return argc==2?surfaceProbe():2;
         if(!strcmp(name,"World"))return argc==2?worldProbe():2;
+        if(!strcmp(name,"Sky"))return argc==2?skyProbe():2;
         if(!strcmp(name,"Strip"))return argc==2?stripProbe():2;
         if(!strcmp(name,"Distance"))return argc==2?distanceProbe():2;
         if(!strcmp(name,"Mirror"))return argc==2?mirrorProbe():2;
+        if(!strcmp(name,"FGObject"))return argc==2?generationProbe(2,true):2;
         if(!strcmp(name,"FG2"))return argc==2?generationProbe(2):2;
         if(!strcmp(name,"FG4"))return argc==2?generationProbe(4):2;
         if(!strcmp(name,"Quality"))opts.resolution=Quality::Quality;
@@ -1744,7 +1886,7 @@ int main(int argc,char** argv){
             if(i==0||i==39)checkImage(pos(i));
         }
         auto s=renderer.stats();
-        printf("%s %ux%u -> %ux%u: %u frames, %u NGX evaluations, %u lighting, ray queries %d\n",
+        printf("%s %ux%u -> %ux%u: %u frames, %u temporal evaluations, %u lighting, ray queries %d\n",
             name,s.render.width,s.render.height,s.output.width,s.output.height,s.frames,s.dlssFrames,s.lightFrames,s.rayQueries);
         if(opts.resolution!=Quality::Off && s.dlssFrames!=40)return 3;
         if(opts.rt()&&(!s.rayQueries||s.lightFrames!=40))return 4;

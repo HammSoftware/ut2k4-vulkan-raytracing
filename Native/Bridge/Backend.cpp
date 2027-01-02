@@ -10,6 +10,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <chrono>
 #include <string>
 #include <fstream>
@@ -23,14 +24,20 @@ namespace urgl {
 #include "VertexHistory.inl"
 #include "Batch.inl"
 #include "Hud.inl"
+#include "../../Lighting/finishes.inl"
 struct Block {
     GLuint handle=0;
     int revision=0,stride=0;
     bool cube=false,opaque=false,bakedShadow=false,groundFade=false,roadOverlay=false,contactMask=false;
     uint32_t tint=0;
-    enum Finish : uint8_t { None, Clear, Window, Rankin, Tank, Laminate, Magnifier, StageLED, StageBeam } glass=None;
+    enum Finish : uint8_t { None, Clear, Window, Rankin, Tank, Laminate, Polished, Magnifier, StageLED, StageBeam } glass=None;
     bool hud=false,crt=false,fern=false,bakedFloor=false,hyperblast=false,iceMask=false;
     utvk::Emission emission{};
+    utvk::Finish finish{};
+    bool classified=false;
+    // Size of the immutable data allocated for a cached index/vertex stream.
+    // FlushResource removes the block and its allocation together.
+    uint32_t streamBytes=0;
 };
 struct Skin {
     std::vector<uint32_t> pixels;
@@ -83,6 +90,7 @@ struct PreparedBatch {
     }
     uint32_t offset{},shape{};
     unsigned lastUsed{};
+    uint64_t candidate=0;
     size_t bytes() const {
         return key.capacity()+storage(mesh)+
                rays.capacity()*sizeof(utvk::RayVertex)+uv.capacity()*sizeof(utvk::RayUV)+
@@ -112,6 +120,31 @@ struct Memory {
     static constexpr size_t modelLimit=24u<<20;
     size_t modelBudget=0,modelCount=0;
     std::unordered_map<uint64_t,PreparedBatch> batches;
+    // Translated static props must keep distinct ray caches, lighting keys
+    // and LOD history. Their final local raster data can still be identical.
+    // Probe a bounded weak table only on admission. Sampling chooses a slot,
+    // never equality: retain every byte of baked lighting, UVs and normals.
+    std::vector<std::weak_ptr<const utvk::RasterMesh>> sharedRasters;
+    std::shared_ptr<const utvk::RasterMesh> raster(const utvk::Vertex* verts,size_t count,
+                                                  const uint32_t* indices,size_t n,bool share){
+        if(!share||!count||!n)
+            return std::make_shared<const utvk::RasterMesh>(verts,count,indices,n);
+        if(sharedRasters.empty())sharedRasters.resize(4096);
+        uint64_t hash=count*1099511628211ull+n;
+        for(size_t i:{size_t(0),count/2,count-1}){
+            uint32_t x;
+            memcpy(&x,&verts[i].x,sizeof(x));
+            hash=(hash^x)*1099511628211ull;
+            hash=(hash^verts[i].color)*1099511628211ull;
+        }
+        auto& slot=sharedRasters[(hash^(hash>>19)^(hash>>40))&(sharedRasters.size()-1)];
+        if(auto mesh=slot.lock();mesh&&mesh->verts.size()==count&&mesh->indices.size()==n&&
+           !memcmp(mesh->indices.data(),indices,n*sizeof(*indices))&&
+           !memcmp(mesh->verts.data(),verts,count*sizeof(*verts)))return mesh;
+        auto mesh=std::make_shared<const utvk::RasterMesh>(verts,count,indices,n);
+        slot=mesh;
+        return mesh;
+    }
     // A translated instance gets a distinct key, even if it is moving
     // continuously. Check each new entry just once, four submissions later.
     // Keep revisited meshes under the normal budget for camera turns.
@@ -144,6 +177,47 @@ struct AmmoPatch {
 };
 static void ammoLight(View&,const AmmoPatch&);
 static bool pickupAt(View&,unsigned,Vec3);
+// ViewHistory gives each camera/viewport pair a slot. The number itself
+// says nothing about which pass is the sky. Retain the unprojected views
+// and identify the sky by its map-space camera position at frame end.
+struct SkyViews {
+    struct Camera { Mat4 view; float fx,fy; size_t vertices=0; };
+    Camera cameras[16]{};
+    void begin(){for(auto& c:cameras)c.vertices=0;}
+    void observe(int slot,const RenderState& s,size_t count){
+        if(unsigned(slot)>=std::size(cameras)||s.viewport.x||s.viewport.y||
+           s.viewport.w!=s.mainViewport.w||s.viewport.h!=s.mainViewport.h)return;
+        auto& c=cameras[slot];
+        if(!c.vertices)c={s.view,s.proj.m[0],s.proj.m[5],0};
+        c.vertices+=count;
+    }
+    void publish(utvk::RayMaterials& out)const{
+        if(!out.skyValid)return;
+        auto dot=[](const float* a,const float* b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+        const Camera *world=nullptr,*sky=nullptr;
+        for(const auto& c:cameras){
+            if(!c.vertices)continue;
+            const auto* v=c.view.m;
+            float distance2=0;
+            for(int i=0;i<3;++i){
+                // Row vectors: eye = -translation * transpose(view3).
+                const float delta=dot(v+4*i,v+12)+out.skyEye[i];
+                distance2+=delta*delta;
+            }
+            if(!std::isfinite(distance2))continue;
+            auto& target=distance2<=4.f?sky:world;
+            if(!target||target->vertices<c.vertices)target=&c;
+        }
+        // A missing portal, unrelated subview or different weapon FOV must
+        // leave the last confirmed sky orientation intact.
+        if(!world||!sky||fabsf(world->fx-sky->fx)>.001f||fabsf(world->fy-sky->fy)>.001f)return;
+        utvk::Transform result{};
+        for(int i=0;i<3;++i)for(int j=0;j<3;++j)
+            result.column[4*i+j]=dot(world->view.m+4*i,sky->view.m+4*j);
+        result.column[15]=1;
+        out.skyRotation=result;
+    }
+};
 struct View {
     std::unique_ptr<utvk::Renderer> renderer;
     void* window{};
@@ -165,11 +239,37 @@ struct View {
     double collectMs=0,renderMs=0,poseMs=0,itemMs=0;
     Clock::time_point poseStart;
     bool timing=false,tracing=false;
+    // collectMs includes UE2 work between callbacks. Keep nested bridge
+    // costs exclusive, and take no clock samples outside UTVK_PROFILE.
+    struct SceneCosts {
+        Clock::duration indexed{},cached{},decoded{},rays{},finish{};
+        Clock::duration* current=nullptr;
+    } cpu;
+    struct Measure {
+        SceneCosts* costs=nullptr;
+        Clock::duration* outer{};
+        Clock::time_point start;
+        Measure(View& v,Clock::duration& bucket){
+            if(!v.timing)return;
+            costs=&v.cpu;
+            outer=costs->current;
+            costs->current=&bucket;
+            start=Clock::now();
+        }
+        ~Measure(){
+            if(!costs)return;
+            auto elapsed=Clock::now()-start;
+            *costs->current+=elapsed;
+            if(outer)*outer-=elapsed;
+            costs->current=outer;
+        }
+    };
     double bitmapMs=0;
     size_t bitmapBytes=0,bcBytes=0;
     struct { size_t cover{},lit{},terrain{}; } decoded;
-    struct { size_t deferred{},added{},hits{},vertices{},budgetMiss{},keyMiss{}; } modelStats;
+    struct { size_t deferred{},added{},hits{},vertices{},budgetMiss{},keyMiss{},skippedBytes{}; } modelStats;
     ViewHistory history;
+    SkyViews skyViews;
     VertexHistory animation;
     utvk::RayScene world;
     // A monotonically increasing stamp identifies immutable expanded
@@ -255,6 +355,7 @@ struct View {
     size_t cachedTexels=0;
     size_t playerTexels=0;
     std::wstring playerPaths;
+    uint64_t poseActor=0;
     bool localPawn=false;
     bool collecting=false,inventory=false,lightPose=false,vehiclePose=false;
     bool relightPoses=false;
@@ -501,6 +602,7 @@ struct View {
     const WaterSkin* water=nullptr;
     const WaterSkin* waterStack[UrGLBackend::kMaxStateDepth]{};
     utvk::WeaponFinish weapon{},weaponStack[UrGLBackend::kMaxStateDepth]{};
+    bool mirrorMotion=false;
     unsigned loggedWater=0,loggedEmission=0;
     struct Jet {
         Vec3 anchor{},sum{};
@@ -511,6 +613,7 @@ struct View {
     Jet jets[8]{};
     unsigned jetCount=~0u;
     bool lostfaith=false;
+    float lodScale=1.f;
     bool doorPending=false;
     void* loadedLevel=nullptr;
     bool traceWorld=false;
@@ -586,6 +689,17 @@ void SetPlayerSkin(UrGLBackend& b,uint64_t id,int revision,unsigned width,unsign
 }
 void SetPaydorDoor(UrGLBackend& b,bool enabled){view(b).doorPending=enabled;}
 void SetLostfaith(UrGLBackend& b,bool enabled){view(b).lostfaith=enabled;}
+void SetFlagLight(UrGLBackend& b,const utvk::RayLight& flag){
+    auto& v=view(b);
+    if(!v.active||!v.traceWorld||v.collecting||b.State().offscreenTarget||v.history.index()!=0)return;
+    auto& lamps=v.world.frameLights;
+    if(lamps.size()>=48)return;
+    // Reserve its normal position in the light list using the source colour.
+    // UE2's Alpha is a *receiver* fade. One mesh's changing blend must not
+    // pulse the entire RT scene as the order of the visible meshes changes.
+    for(const auto& l:lamps)if(!memcmp(l.position,flag.position,sizeof(flag.position)))return;
+    lamps.push_back(flag);
+}
 void SetLightTime(UrGLBackend& b,float time){view(b).world.lightTime=time;}
 void AddWaterSurface(UrGLBackend& b,const std::wstring& name,unsigned flags,float x,float y,float z){
     auto& v=view(b);
@@ -623,10 +737,10 @@ void TagStageLED(UrGLBackend& b,uint64_t id,bool beam){
     auto it=cache.find(id);
     if(it!=cache.end())it->second.glass=beam?Block::StageBeam:Block::StageLED;
 }
-void TagLaminate(UrGLBackend& b,uint64_t id){
+void TagLaminate(UrGLBackend& b,uint64_t id,bool polished){
     auto& cache=view(b).memory.texture;
     auto it=cache.find(id);
-    if(it!=cache.end())it->second.glass=Block::Laminate;
+    if(it!=cache.end())it->second.glass=polished?Block::Polished:Block::Laminate;
 }
 void TagTank(UrGLBackend& b,uint64_t id){
     auto& cache=view(b).memory.texture;
@@ -679,13 +793,22 @@ void TagEmission(UrGLBackend& b,uint64_t id,utvk::Emission kind){
     if(it!=cache.end())it->second.emission=kind;
 }
 void SetWeaponFinish(UrGLBackend& b,utvk::WeaponFinish finish){view(b).weapon=finish;}
+void TagFinish(UrGLBackend& b,uint64_t id,const wchar_t* name){
+    auto& v=view(b);
+    if(!v.relightPoses)return;
+    auto& cache=v.memory.texture;
+    auto it=cache.find(id);
+    if(it!=cache.end()&&!it->second.classified){
+        it->second.finish=architecturalFinish(name);
+        it->second.classified=true;
+    }
+}
 utvk::RayScene* newLevel(UrGLBackend& b,void* token,bool& reflections){
     auto& v=view(b);
     if(!token||v.loadedLevel==token||!v.renderer)return nullptr;
     const auto stats=v.renderer->stats();
-    // Avoid importing a ray scene for a temporary native frame. The first
-    // frame with the saved profile imports the then-current level.
-    if(stats.waitingForProfile)return nullptr;
+    // Native lighting and reflections can already be active while the
+    // upscaler is being discovered. Import once for the current level.
     reflections=stats.reflections;
     if(!stats.rayQueries&&!reflections)return nullptr;
     if(!v.skins.empty()){
@@ -710,6 +833,7 @@ utvk::RayScene* newLevel(UrGLBackend& b,void* token,bool& reflections){
     v.loggedEmission=0;
     v.jetCount=~0u;
     v.memory.batches.clear();v.memory.batchBytes=0;
+    v.memory.sharedRasters.clear();
     for(auto& list:v.memory.recent)list.clear();
     v.memory.models.clear();v.memory.modelBudget=v.memory.modelCount=0;
     v.world.level.clear();
@@ -1134,10 +1258,38 @@ std::string ExecVulkan(UrGLBackend& b,const wchar_t* text){
             if(!v.collecting||(text[18]!=L'0'&&text[18]!=L'1')||text[19]!=L' '||wcslen(text+20)>960)return "OFF";
             v.localPawn=text[18]==L'1';
             v.playerPaths=text+20;
+            v.poseActor=0;
+            if(auto id=v.playerPaths.rfind(L" @");id!=std::wstring::npos&&id+2<v.playerPaths.size()){
+                v.poseActor=14695981039346656037ull;
+                for(auto i=id+2;i<v.playerPaths.size();++i)
+                    v.poseActor=(v.poseActor^v.playerPaths[i])*1099511628211ull;
+                v.playerPaths.resize(id);
+            }
             return "OK";
         }
         if(!wcscmp(text,L"VULKANMENU ENDPLAYER")){
             v.playerPaths.clear();
+            return "OK";
+        }
+        if(!wcsncmp(text,L"VULKANMENU SKY",14)&&(text[14]==0||text[14]==' ')){
+            auto& m=v.world.surfaces;
+            if(!v.collecting||!m.skySource)return "OFF";
+            if(!text[14]){
+                const auto revision=m.skyRevision;
+                bool ready=m.skySource->start(m);
+                if(v.timing&&revision!=m.skyRevision&&(m.skyRevision<=3||m.skyRevision%60==0)){
+                    uint32_t sample=2166136261u;
+                    for(auto pixel:m.sky)sample=(sample^pixel)*16777619u;
+                    diagnostic("Sky update %llu frame %u pixels %zu hash %08x",m.skyRevision,v.submitted,m.sky.size(),sample);
+                }
+                return ready?"SYNC":"OFF";
+            }
+            wchar_t name[64];
+            float x,y,z;
+            int pitch,yaw,roll;
+            if(std::swscanf(text+15,L"%63ls %f,%f,%f %d,%d,%d",name,&x,&y,&z,&pitch,&yaw,&roll)!=7||
+               !(std::abs(x)<1.e7f&&std::abs(y)<1.e7f&&std::abs(z)<1.e7f))return "OFF";
+            m.skySource->pose(name,x,y,z,pitch,yaw,roll);
             return "OK";
         }
         if(!wcsncmp(text,L"VULKANMENU MOVER ",17))return moverCommand(v,text+17);
@@ -1174,6 +1326,7 @@ std::string ExecVulkan(UrGLBackend& b,const wchar_t* text){
         std::u16string request;
         while(*text && request.size()<64)request.push_back(char16_t(*text++));
         if(request==u"VULKANMENU ENDPOSE"){
+            if(v.collecting&&v.world.surfaces.skySource)v.world.surfaces.skySource->commit();
             v.playerPaths.clear();
             v.finishItem();
             if(v.timing&&v.inventory)
@@ -1235,7 +1388,6 @@ void UrGLBackend::SetColorCorrection(float,float,float){}
 void UrGLBackend::Resize(int w,int h){width_=w;height_=h;}
 void UrGLBackend::BeginFrame(int w,int h){
     auto& v=view(*this);
-    if(v.renderer)v.renderer->pollStartup();
     v.timing=getenv("UTVK_PROFILE")!=nullptr;
     // On Windows getenv scans the process environment. Query the flags
     // once per frame, outside the thousands of draws and material checks.
@@ -1246,8 +1398,18 @@ void UrGLBackend::BeginFrame(int w,int h){
     v.memory.reused=v.memory.reusedRays=0;
     v.memory.retainedVerts=v.memory.retainedIndices=0;
     v.history.begin();
+    v.skyViews.begin();
     // Revisit a skipped level when GI or AO is enabled without changing map.
     const auto stats=v.renderer?v.renderer->stats():utvk::Stats{};
+    // Use the geometric mean of raster and display density. Bound the
+    // extra error at 25% of the original pixel budget even in Performance
+    // mode. Native rendering, DLAA and unknown extents retain full density.
+    v.lodScale=1.f;
+    if(stats.render.width&&stats.render.height&&stats.output.width&&stats.output.height){
+        const auto scale=std::max(float(stats.render.width)/stats.output.width,
+                                  float(stats.render.height)/stats.output.height);
+        v.lodScale=std::clamp(std::sqrt(scale),.8f,1.f);
+    }
     if(stats.generation||v.outputRate.generation)
         v.outputRate.sample(stats,View::Clock::now());
     v.animation.begin(stats.dlssFrames||stats.generation);
@@ -1260,7 +1422,7 @@ void UrGLBackend::BeginFrame(int w,int h){
     v.relightPoses=stats.rtgi;
     v.reflections=stats.reflections;
     if(stats.rayQueries&&!v.traceWorld&&v.world.level.empty())v.loadedLevel=nullptr;
-    v.traceWorld=!stats.waitingForProfile&&(stats.rayQueries||v.reflections);
+    v.traceWorld=stats.rayQueries||v.reflections;
     v.world.frameLights.clear();
     v.lampCount=v.lampSlots=v.panelCount=v.towerCount=0;
     v.stageMask=v.stageCount=0;
@@ -1268,11 +1430,13 @@ void UrGLBackend::BeginFrame(int w,int h){
     v.doorPending=false;
     v.water=nullptr;
     v.weapon={};
+    v.mirrorMotion=v.reflections&&(stats.dlssFrames||stats.generation)&&!v.world.surfaces.mirrors.empty();
     v.world.health={};
     v.world.fireflies={};
     v.needCamera=v.traceWorld||stats.generation;
     v.world.transient.clear();
     v.world.liveUV.clear();
+    v.world.poses.clear();
     v.world.effects.clear();
     v.world.effectUV.clear();
     v.reflectiveDraw=false;
@@ -1332,6 +1496,7 @@ void UrGLBackend::Clear(bool color,float r,float g,float b,float a,bool z,float 
 void UrGLBackend::EndFrame(){
     auto& v=view(*this);
     if(!v.active||!v.renderer)return;
+    const auto finishStart=v.timing?View::Clock::now():View::Clock::time_point{};
     v.active=false;
     v.truncateResident(); // Drop draws no longer visible, even the last one.
     // Append after collecting the other frame effects. Their slot indices
@@ -1364,10 +1529,12 @@ void UrGLBackend::EndFrame(){
     try{
         const auto paired=v.animation.resolve(v.verts,v.draws);
         const auto submittedDraws=v.draws.size();
-        groupDraws(v.draws,v.indices);
+        const auto culled=groupDraws(v.draws,v.indices);
+        v.skyViews.publish(v.world.surfaces);
         if(v.submitted%60==0&&v.tracing)
             diagnostic("Vertex motion frame=%u paired=%zu",v.submitted,paired);
         auto split=v.timing?View::Clock::now():View::Clock::time_point{};
+        if(v.timing)v.cpu.finish+=split-finishStart;
         v.renderer->frame(v.verts.data(),uint32_t(v.verts.size()),v.draws.data(),uint32_t(v.draws.size()),v.history.cameraCut(),
                           v.indices.data(),uint32_t(v.indices.size()),
                           (v.needCamera||v.world.pickupLights())?&v.world:nullptr,&v.layerVerts);
@@ -1393,6 +1560,7 @@ void UrGLBackend::EndFrame(){
             v.collectMs+=collect;
             v.renderMs+=render;
             if(v.submitted%24==0){
+                if(culled)diagnostic("Raster culling %u: %zu offscreen instances",v.submitted,culled);
                 diagnostic("Profile %u (24 frames): collect %.2f renderer %.2f ms; %zu vertices %zu draws (from %zu) %zu live triangles %zu effects %zu cached vertices",
                     v.submitted,v.collectMs/24,v.renderMs/24,vertexCount,v.draws.size(),submittedDraws,
                     (v.world.transient.size()+v.world.resident.size())/3,v.world.effects.size()/3,v.memory.reused);
@@ -1408,12 +1576,17 @@ void UrGLBackend::EndFrame(){
                                v.usedLod[0],v.usedLod[1],v.sceneFocal);
                 diagnostic("Decoded vertices: cover %zu terrain %zu dynamic lighting %zu",
                            v.decoded.cover,v.decoded.terrain,v.decoded.lit);
-                diagnostic("Model inputs: %zu ready of %zu, %zu KiB, %zu hits (%zu vertices), %zu deferred, %zu added, %zu budget misses, %zu key misses",
+                diagnostic("Model inputs: %zu ready of %zu, %zu KiB, %zu hits (%zu vertices), %zu deferred, %zu added, %zu budget misses, %zu key misses, %zu KiB rotating copies avoided",
                            v.memory.modelCount,v.memory.models.size(),v.memory.modelBudget>>10,
                            v.modelStats.hits,v.modelStats.vertices,v.modelStats.deferred,
-                           v.modelStats.added,v.modelStats.budgetMiss,v.modelStats.keyMiss);
+                           v.modelStats.added,v.modelStats.budgetMiss,v.modelStats.keyMiss,v.modelStats.skippedBytes>>10);
                 diagnostic("Mirror capture %.3f ms animated, %.3f ms items, %zu cached triangles",
                            v.poseMs/24,v.itemMs/24,v.itemVertices/3);
+                auto ms=[](View::Clock::duration d){return std::chrono::duration<double,std::milli>(d).count()/24.;};
+                const auto& c=v.cpu;
+                diagnostic("Bridge CPU exclusive (24 frames) ms: indexed %.3f cached %.3f decoded %.3f rays %.3f finish %.3f",
+                           ms(c.indexed),ms(c.cached),ms(c.decoded),ms(c.rays),ms(c.finish));
+                v.cpu={};
                 v.collectMs=v.renderMs=v.poseMs=v.itemMs=0;
             }
         }
@@ -1495,10 +1668,12 @@ static GLuint uploadBlock(Memory& m,GLuint handle,const void* bytes,size_t len){
 }
 GLuint UrGLBackend::UploadVertexBuffer(uint64_t id,int rev,const void* data,size_t n){
     auto& m=view(*this).memory;auto& b=m.vertices[id];b.revision=rev;
+    b.streamBytes=uint32_t(n);
     return b.handle=uploadBlock(m,b.handle,data,n);
 }
 GLuint UrGLBackend::UploadIndexBuffer(uint64_t id,int rev,const void* data,size_t n,int stride){
     auto& m=view(*this).memory;auto& b=m.indices[id];b.revision=rev;b.stride=stride;
+    b.streamBytes=uint32_t(n);
     return b.handle=uploadBlock(m,b.handle,data,n);
 }
 GLuint UrGLBackend::UploadDynamicVertexBuffer(const void* data,size_t n,int* off){
@@ -1527,8 +1702,7 @@ GLuint cachedStream(const UrGLBackend& b,uint64_t id,int rev,bool index,size_t n
     const auto it=buffers.find(id);
     if(it==buffers.end()||it->second.revision!=rev||!it->second.handle||
        (stride&&it->second.stride!=stride))return 0;
-    const auto data=m.data.find(it->second.handle);
-    return data!=m.data.end()&&data->second.size()>=n?it->second.handle:0;
+    return it->second.streamBytes>=n?it->second.handle:0;
 }
 bool UrGLBackend::IsBufferCached(uint64_t id,int rev,bool index,size_t n)const{
     return cachedStream(*this,id,rev,index,n,0)!=0;
@@ -1699,6 +1873,7 @@ GLuint uploadTexture(UrGLBackend& backend,const TextureUploadDesc& desc,std::vec
     block.crt=block.fern=block.bakedFloor=block.hyperblast=block.iceMask=false;
     block.hud=false;
     block.emission={};
+    block.finish={};block.classified=false;
     block.opaque=opaque;
     block.revision=desc.revision;
     block.contactMask=!opaque&&!desc.isCubemap&&contactMask(bc?desc.format:TexFormat::RGBA8,
@@ -1792,6 +1967,7 @@ GLuint UrGLBackend::UploadCubemap(const TextureUploadDesc& desc){
     if(!block.handle)block.handle=v.memory.next++;
     block.revision=desc.revision;
     block.cube=true;
+    block.finish={};block.classified=false;
     block.crt=block.fern=block.bakedFloor=block.hyperblast=block.iceMask=false;
     block.hud=false;
     // Some emissive pickup materials encode the glow colour entirely in
@@ -1963,7 +2139,8 @@ static void selectDistant(View& v,const RenderState& s,PreparedBatch& batch,utvk
     for(unsigned i=0;i<3;++i)
         depth+=view[4*i+2]*part.centre[i]-fabsf(view[4*i+2])*part.extent[i];
     const float horizontal=fabsf(s.proj.m[0]);
-    const float focal=.5f*std::max(horizontal*draw.w,fabsf(s.proj.m[5])*draw.h);
+    const float density=horizontal>1.f?1.f:v.lodScale;
+    const float focal=.5f*density*std::max(horizontal*draw.w,fabsf(s.proj.m[5])*draw.h);
     if(!(depth>256&&focal>0&&horizontal>0&&horizontal<2.f))return;
     const auto& src=*batch.mesh;
     for(unsigned detail=2;detail;--detail){
@@ -1991,7 +2168,9 @@ static void selectDistant(View& v,const RenderState& s,PreparedBatch& batch,utvk
                 }
                 indices.push_back(remap[idx]);
             }
-            mesh=std::make_shared<const utvk::RasterMesh>(verts.data(),verts.size(),indices.data(),indices.size());
+            // The chosen corners and the LOD hysteresis are per actor. The
+            // resulting immutable local mesh can still be instanced.
+            mesh=v.memory.raster(verts.data(),verts.size(),indices.data(),indices.size(),true);
             v.memory.batchBytes+=PreparedBatch::storage(mesh);
         }
         batch.detail=detail;
@@ -2014,6 +2193,7 @@ static void selectDistant(View& v,const RenderState& s,PreparedBatch& batch,utvk
 static void addLiveGeometry(View& v,const RenderState& s,const utvk::Draw& d,const Mat4& vp,
                             const uint32_t* indices,size_t indexCount,bool terrain,PreparedBatch* cached){
     if(!v.needCamera||v.lightPose||d.target||s.offscreenTarget)return;
+    View::Measure measure(v,v.cpu.rays);
     auto& scene=v.world;
     if(!v.collecting){
         if(d.ui||v.history.index()!=0)return;
@@ -2160,6 +2340,9 @@ static void addLiveGeometry(View& v,const RenderState& s,const utvk::Draw& d,con
     const auto* vertices=d.mesh?d.mesh->verts.data():v.verts.data()+d.first;
     expandRayVertices(out,coords,vertices,indices,n,m,mirror,gradient,offset,shape);
     if(mirror&&!effect&&!terrain&&!cached){
+        if(v.mirrorMotion&&d.texture&&!v.vehiclePose&&!v.inventory&&(!v.collecting||!v.playerPaths.empty())&&
+           n>=12&&scene.poses.size()<512)
+            scene.poses.push_back({d.texture,v.collecting?v.poseActor:0,uint32_t(out.size()-n),uint32_t(n)});
         if(v.vehiclePose&&v.recording==~0u)v.submitVehicle(d.texture,n);
         else if(v.vehiclePose&&v.recording>=View::fleetStart)
             v.items[v.recording].sections.push_back({d.texture,out.size()-n-v.bodyStart,n});
@@ -2227,6 +2410,17 @@ static Color4f vertexLighting(const RenderState& s,const GeoVertex& g,
         rgb.r+=diffuse*l.color.x;rgb.g+=diffuse*l.color.y;rgb.b+=diffuse*l.color.z;
     }
     return rgb;
+}
+static void worldNormal(const GeoVertex& g,Vec3 nx,Vec3 ny,Vec3 nz,int8_t* dst){
+    float x=g.normal[0],y=g.normal[1],z=g.normal[2];
+    if(x||y||z){
+        Vec3 n{nx.x*x+ny.x*y+nz.x*z,nx.y*x+ny.y*y+nz.y*z,nx.z*x+ny.z*y+nz.z*z};
+        float n2=n.x*n.x+n.y*n.y+n.z*n.z;
+        if(n2>1.e-14f&&std::isfinite(n2)){
+            float scale=127.f/std::sqrt(n2);
+            dst[0]=int8_t(n.x*scale);dst[1]=int8_t(n.y*scale);dst[2]=int8_t(n.z*scale);
+        }
+    }
 }
 #if defined(_M_X64) || defined(__SSE2__)
 // Four consecutive vertices share the transform and the light list. Each
@@ -2301,6 +2495,34 @@ static void vertexLighting4(const RenderState& s,const GeoVertex* g,
     _MM_TRANSPOSE4_PS(r,green,b,a);
     static_assert(sizeof(Color4f)==16);
     memcpy(out,&r,16);memcpy(out+1,&green,16);memcpy(out+2,&b,16);memcpy(out+3,&a,16);
+}
+// Same inverse-scale transform, normalization and signed truncation as
+// the scalar tail. Keep the fourth byte free for the grass marker.
+static void worldNormals4(const GeoVertex* g,Vec3 nx,Vec3 ny,Vec3 nz,uint32_t* dst){
+    auto load=[&](unsigned i){
+        __m128 a;
+        memcpy(&a,reinterpret_cast<const uint8_t*>(g+i)+offsetof(GeoVertex,normal),16);
+        return a;
+    };
+    auto a=load(0),b=load(1),c=load(2),w=load(3);
+    _MM_TRANSPOSE4_PS(a,b,c,w);
+    auto axis=[&](float x,float y,float z){
+        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(a,_mm_set1_ps(x)),_mm_mul_ps(b,_mm_set1_ps(y))),
+                          _mm_mul_ps(c,_mm_set1_ps(z)));
+    };
+    const auto x=axis(nx.x,ny.x,nz.x),y=axis(nx.y,ny.y,nz.y),z=axis(nx.z,ny.z,nz.z);
+    const auto n=_mm_add_ps(_mm_add_ps(_mm_mul_ps(x,x),_mm_mul_ps(y,y)),_mm_mul_ps(z,z));
+    const auto valid=_mm_and_ps(_mm_cmpgt_ps(n,_mm_set1_ps(1.e-14f)),
+                                _mm_cmple_ps(n,_mm_set1_ps(std::numeric_limits<float>::max())));
+    const auto safe=_mm_or_ps(_mm_and_ps(valid,n),_mm_andnot_ps(valid,_mm_set1_ps(1.f)));
+    const auto scale=_mm_div_ps(_mm_set1_ps(127.f),_mm_sqrt_ps(safe));
+    auto quantize=[&](__m128 v){return _mm_cvttps_epi32(_mm_mul_ps(_mm_and_ps(valid,v),scale));};
+    auto pair=[](__m128i x,__m128i y){
+        return _mm_packs_epi32(_mm_unpacklo_epi32(x,y),_mm_unpackhi_epi32(x,y));
+    };
+    const auto xy=pair(quantize(x),quantize(y)),zw=pair(quantize(z),_mm_setzero_si128());
+    const auto packed=_mm_packs_epi16(_mm_unpacklo_epi32(xy,zw),_mm_unpackhi_epi32(xy,zw));
+    memcpy(dst,&packed,16);
 }
 #endif
 #include "Terrain.inl"
@@ -2792,9 +3014,23 @@ static Color4f drawTint(const MaterialDesc& m,const TexStageDesc& base){
     return tint;
 }
 static uint32_t tintedColor(const Color4f& tint,const Color4f& global,float r,float g,float b,uint32_t a){
+#if defined(_M_X64) || defined(__SSE2__)
+    // Keep both multiplication steps in UE order. Round half up before
+    // narrowing, independently of the caller's integer rounding mode.
+    static_assert(sizeof(Color4f)==16&&offsetof(Color4f,a)==12);
+    __m128 t,h;
+    memcpy(&t,&tint,16);memcpy(&h,&global,16);
+    const auto src=_mm_setr_ps(r,g,b,float(a));
+    const auto rgb=_mm_mul_ps(_mm_mul_ps(src,t),h);
+    const auto sat=_mm_max_ps(_mm_setzero_ps(),_mm_min_ps(_mm_set1_ps(255.f),rgb));
+    const auto i=_mm_cvttps_epi32(_mm_add_ps(sat,_mm_set1_ps(.5f)));
+    const auto lo=_mm_packs_epi32(i,i);
+    return uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(lo,lo)));
+#else
     auto channel=[](float f){return uint32_t(std::clamp(f,0.f,255.f)+.5f);};
     return channel(r*tint.r*global.r)|(channel(g*tint.g*global.g)<<8)|
            (channel(b*tint.b*global.b)<<16)|(channel(a*tint.a*global.a)<<24);
+#endif
 }
 // Check the final UVs and the transformed height on both freshly decoded
 // and cached streams. A vertical billboard or a larger mesh using the same
@@ -2821,6 +3057,7 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
                     const uint32_t* indices=nullptr,size_t indexCount=0,
                     PreparedBatch* prepared=nullptr){
     auto& v=view(b);auto& s=b.State();auto& m=s.material;
+    View::Measure measure(v,prepared?v.cpu.cached:v.cpu.decoded);
     if(!v.active||!v.renderer||!count||v.verts.size()+v.memory.retainedVerts+count>8000000||
        v.indices.size()+v.memory.retainedIndices+indexCount>24000000)return;
     // LoadRayLevel runs after BeginFrame. Target clears can precede
@@ -2860,6 +3097,8 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
     utvk::Draw d{};
     d.current=clip(s.model,vp);
     const auto* previous=pose?nullptr:v.history.previous(s,vp,v.foreground);
+    if(v.world.surfaces.skyValid&&!pose&&persp&&!v.foreground&&!s.offscreenTarget&&!s.renderTargetCacheId)
+        v.skyViews.observe(v.history.index(),s,count);
     d.previous=previous?clip(s.model,*previous):d.current;
     const TerrainLayer terrain(s);
     const bool trackVertices=!s.offscreenTarget&&!terrain.active&&s.streams.streamCount&&
@@ -2867,9 +3106,10 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
     d.first=uint32_t(v.verts.size());d.count=uint32_t(count);
     if(indexCount&&!pose){
         d.indexCount=uint32_t(indexCount);
-        // Keep small, mergeable draws and per-vertex motion on the stream.
+        // Keep small singletons mergeable. A repeated local part has
+        // multiple cache owners and can use the rigid instance stream too.
         if(prepared&&!trackVertices&&(prepared->sharedCover||
-           (prepared->globalColor==s.globalColor&&count>=128))){
+           (prepared->globalColor==s.globalColor&&(count>=128||prepared->mesh.use_count()>1)))){
             d.first=0;d.mesh=prepared->mesh;
             v.memory.retainedVerts+=count;
         }
@@ -3020,13 +3260,14 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
                 if(v.weapon==W::LinkCell&&n==204*3)d.ammo=A::Link;
                 if(v.weapon==W::ShockCell&&n==290*3)d.ammo=A::Shock;
             }
-        }else if(v.weapon==W::LightningDisplay){
+        }else if(v.weapon==W::LightningDisplay||v.weapon==W::LightningSight){
             if(d.ui&&!pose){
                 if(first.isCubemap)d.surface|=D::QuarterReflection;
                 d.surface|=D::LightningDisplay;
                 surface.emissive=true;
-                // The round sight has its own scrolling scan lines.
-                // The second screen uses the stock weapon overlay.
+                // Only the first-person main screen receives the view ray.
+                // The smaller status panel stays a backlit readout.
+                if(v.weapon==W::LightningSight&&!first.isCubemap)d.environment=true;
                 if(!first.isCubemap&&m.mode==MaterialMode::Combiner&&
                    m.combineOp==CombineOp::AlphaBlendWithMask&&second.isValid&&
                    second.texCacheId==m.stages[2].texCacheId&&!d.layers&&!d.lightmap){
@@ -3062,11 +3303,14 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
     if(persp&&!d.target&&!pose&&!s.offscreenTarget&&!terrain.active&&d.texture){
         const auto tex=v.memory.texture.find(d.texture);
         if(tex!=v.memory.texture.end()){
-            // The opaque oak finish uses the same scene as the mirrors,
-            // at .70 * .5 * .5 * .2 = 3.5% for an opaque texel.
-            if(tex->second.glass==Block::Laminate&&!d.ui&&!d.blend&&!projector.active){
+            if(!d.ui&&!d.blend&&!projector.active&&!d.layers&&v.weapon==W::None)
+                d.finish=tex->second.finish;
+            // Opaque varnish and enamel reflect 3.5%, polished stone 7%.
+            const auto glass=tex->second.glass;
+            if((glass==Block::Laminate||glass==Block::Polished)&&!d.ui&&!d.blend&&!projector.active){
                 d.environment=true;
-                d.surface|=D::HalfReflection|D::QuarterReflection|D::Reflection20;
+                d.surface|=D::HalfReflection|D::Reflection20;
+                if(glass==Block::Laminate)d.surface|=D::QuarterReflection;
             }
             if(tex->second.glass==Block::Magnifier&&!d.ui&&!projector.active){
                 d.environment=true;
@@ -3300,6 +3544,7 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
     }
 #if defined(_M_X64) || defined(__SSE2__)
     Color4f lit[4];
+    uint32_t normals[4];
 #endif
     auto vertexColor=[&](const GeoVertex& g,size_t i){
         if(uniform)return uniformColor;
@@ -3360,16 +3605,13 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
         float u=x*tm[0]+y*tm[4]+tm[bias],vv=x*tm[1]+y*tm[5]+tm[bias+1];
         v.verts.push_back({g.x,g.y,g.z,u,vv,color,g.uv[1][0],g.uv[1][1],gain,alphaRef});
         if(persp&&!pose&&!projector.active&&!s.offscreenTarget){
-            float x=g.normal[0],y=g.normal[1],z=g.normal[2];
-            if(x||y||z){
-                Vec3 n{nx.x*x+ny.x*y+nz.x*z,nx.y*x+ny.y*y+nz.y*z,nx.z*x+ny.z*y+nz.z*z};
-                float n2=n.x*n.x+n.y*n.y+n.z*n.z;
-                if(n2>1.e-14f&&std::isfinite(n2)){
-                    float scale=127.f/std::sqrt(n2);
-                    auto* dst=v.verts.back().worldNormal;
-                    dst[0]=int8_t(n.x*scale);dst[1]=int8_t(n.y*scale);dst[2]=int8_t(n.z*scale);
-                }
-            }
+#if defined(_M_X64) || defined(__SSE2__)
+            if(evaluateLights&&(i|size_t(3))<count){
+                if(!(i&3))worldNormals4(&g,nx,ny,nz,normals);
+                memcpy(v.verts.back().worldNormal,normals+(i&3),4);
+            }else
+#endif
+                worldNormal(g,nx,ny,nz,v.verts.back().worldNormal);
         }
         if(terrainCover)v.verts.back().worldNormal[3]=127;
         if(terrain.active)terrain.map(g,v.verts.back());
@@ -3565,6 +3807,8 @@ void writeTriangles(UrGLBackend& b,const GeoVertex* vertices,size_t count,bool h
     // Use the same world lights on a reflected vehicle or pickup as
     // on its front. Leave luminous gauges and translucent lights alone.
     if(posedAlbedo)d.relight=true;
+    if((d.surface&utvk::Draw::ReflectGlass)&&!d.ui)d.finish=utvk::Finish::Glass;
+    else if(!d.relight||d.emissive)d.finish={};
     if(persp)addLiveGeometry(v,s,d,vp,indices,indexCount,terrain.active,d.coverInstance?nullptr:prepared);
     if(prepared&&d.mesh&&v.traceWorld&&!pose)selectDistant(v,s,*prepared,d);
     if(pose){
@@ -3689,6 +3933,7 @@ static void drawCover(View& v,const RenderState& s,const PreparedBatch& cached,c
     }
     const auto vp=Mat4::Multiply(s.view,s.proj);
     const auto previous=v.history.previous(s,vp,false);
+    if(v.world.surfaces.skyValid)v.skyViews.observe(v.history.index(),s,d.count);
     d.current=clip(s.model,vp);
     d.previous=previous?clip(s.model,*previous):d.current;
     d.relight=v.history.index()==0&&d.zTest;
@@ -3709,6 +3954,7 @@ static void preparedList(UrGLBackend& b,const uint8_t* src,size_t count,int base
                          bool hasColor,bool hasUV1,Decode decode,size_t visible=0,
                          size_t indexOffset=size_t(-1)){
     auto& v=view(b);auto& m=v.memory;const auto& s=b.State();
+    View::Measure measure(v,v.cpu.indexed);
     if(v.collecting||v.foreground||s.offscreenTarget||s.renderTargetCacheId||s.material.mode==MaterialMode::Projector||
        s.proj.m[15]!=0||count<96||!s.streams.streamCount)return decode();
     uint64_t id=uint32_t(baseIndex);
@@ -3819,21 +4065,24 @@ static void preparedList(UrGLBackend& b,const uint8_t* src,size_t count,int base
             }
         }
     }
-    if(visible){
-        // Adjacent layers can share textures but have different UV transforms.
+    auto hashState=[&](uint64_t state){
+        auto mix=[&](uint64_t x){state=(state^x)*1099511628211ull;};
         size_t offset=0;
         for(;offset+8<=keySize;offset+=8){
             uint64_t word;
             memcpy(&word,key+offset,8);
-            hash(word);
+            mix(word);
         }
         if(offset<keySize){
             uint64_t word=0;
             memcpy(&word,key+offset,keySize-offset);
-            hash(word);
+            mix(word);
         }
-        hash(s.globalColor);
-    }
+        mix(s.globalColor);
+        return state;
+    };
+    // Adjacent layers can share textures but have different UV transforms.
+    if(visible)id=hashState(id);
     const size_t indexBytes=generation?0:keyedCount*2;
     auto it=m.batches.find(id);
     if(it!=m.batches.end()){
@@ -3884,6 +4133,20 @@ static void preparedList(UrGLBackend& b,const uint8_t* src,size_t count,int base
                 v.modelStats.vertices+=model->vertices.size();
             }
             writeTriangles(b,model->vertices.data(),model->vertices.size(),hasColor,hasUV1,model->indices.data(),count);
+            // Rotating pickups can invalidate their final colour/normal
+            // stream every frame despite an immutable decoded source.
+            // Keep the previous preparation until a replacement recurs.
+            // The tag controls allocation only. A hit above still requires
+            // a complete key match, even on a collision or buffer update.
+            if(generation&&s.useDynamicLighting&&!s.useStaticLighting&&it!=m.batches.end()){
+                auto& stored=it->second;
+                const auto candidate=hashState(id);
+                if(stored.candidate!=candidate){
+                    stored.candidate=candidate;
+                    if(v.timing)v.modelStats.skippedBytes+=model->vertices.size()*sizeof(utvk::Vertex)+count*4;
+                    return;
+                }
+            }
         }else{
             // indexedList has already submitted this draw. Charge only
             // the compacted input, keeping the fallback valid if full.
@@ -3952,8 +4215,9 @@ static void preparedList(UrGLBackend& b,const uint8_t* src,size_t count,int base
             a.worldNormal[0]=a.worldNormal[1]=a.worldNormal[2]=0;
         }
     }
-    stored.mesh=std::make_shared<const utvk::RasterMesh>(v.verts.data()+d.first,d.count,
-                                                        v.indices.data()+d.firstIndex,keyedCount);
+    const bool rigid=d.opaqueCoverage&&!d.layers&&!d.environment&&!shareCover&&
+                     s.streams.streams[0].cacheId&&(!s.useDynamicLighting||s.useStaticLighting);
+    stored.mesh=m.raster(v.verts.data()+d.first,d.count,v.indices.data()+d.firstIndex,keyedCount,rigid);
     if(shareCover){
         v.verts.resize(d.first);v.indices.resize(d.firstIndex);
         d.first=d.firstIndex=0;

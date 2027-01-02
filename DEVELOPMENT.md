@@ -2,6 +2,30 @@
 
 Follow the [Win64 build and packaging guide](Packaging/README.md) to build the installer, native driver and menu. The project targets **UT2004 3374 Win64, revision `185bad7f`**. Porting to another build requires checking the engine ABI, object layouts, virtual methods and installer hashes together.
 
+## AMD and Intel offscreen checks
+
+Run .\Packaging\providers.ps1 to fetch the pinned SDKs. The regular driver uses the PCI vendor of the selected Vulkan physical device. Only ProviderProbe.exe is compiled with the test override. It calls the real libraries on the available hardware.
+
+~~~powershell
+.\Packaging\native.cmd providers
+Push-Location build\Native
+try {
+    foreach ($provider in 'FSR','XeSS') {
+        $env:UTVK_PROVIDER_PROBE=$provider
+        foreach ($mode in 'Quality','Performance','DLAA','FGObject') {
+            & .\ProviderProbe.exe $mode
+            if ($LASTEXITCODE) {throw "$provider $mode failed"}
+        }
+    }
+} finally {
+    Remove-Item Env:\UTVK_PROVIDER_PROBE -ErrorAction SilentlyContinue
+    Pop-Location
+}
+~~~
+
+DLAA selects the native AA slot for each provider. FGObject checks the intermediate position of a moving rectangle, HUD composition and toggling 2x. Keep FG2 as the separate full-height stress test. On the RTX 4070 Ti, the FSR interpolator repeated the real image after a few full-height sweeps over a flat background. An offscreen pass does not establish hardware or WSI compatibility. On physical Radeon and Intel devices check initial mode availability, frame pacing, image stability, map travel and restore after a driver change.
+
+
 ## Render path
 
 1. [VulkanDrv.cpp](Native/Bridge/VulkanDrv.cpp) registers `VulkanDrv.VulkanRenderDevice` and uses UT2004's Win32 viewport. The Win64 interface and material translation come from [UrGLDrv v0.3.6](https://github.com/urpackage-org/UrGLDrv/tree/6ac91d4715c2ff626f9e778af816163732edaef0).
@@ -14,7 +38,9 @@ Follow the [Win64 build and packaging guide](Packaging/README.md) to build the i
 
 The Win64 bridge starts Vulkan device creation in `DeviceInit`, while UE2 loads packages. The window thread checks presentation support on the actual surface, creates the swapchain and removes the loading message after the first presentation. Large batches of texture uploads include only the images referenced by the frame. The renderer retains the other mip chains for later draws.
 
-On NVIDIA adapters that expose the packaged device extensions, the renderer reserves those extensions and starts NGX discovery after the first game image. It checks the runtime requirements and capabilities before advertising DLSS or frame generation. A saved DLSS profile starts at native resolution. The render thread restores the profile between frames and imports the current level for ray tracing. Native profiles can take effect immediately. The settings tab's `STATUS 3` reports the currently active modes while discovery runs. Refresh the tab to see newly available options. Explicit writes and older protocol queries wait for the full capability list.
+On NVIDIA adapters that expose the packaged device extensions, the renderer reserves those extensions and checks the live NGX requirements alongside swapchain and pipeline creation. Before returning the viewport to UE2, it joins discovery, validates the saved profile and creates the requested DLSS and Frame Generation contexts. If discovery fails, the supported native lighting settings remain active. A cold NGX runtime can add several seconds to the loading screen.
+
+The stock intro and direct map launches use the same startup path. The first 3D frame already uses the final resolution, motion buffers and lighting settings. Entering the menu or losing sight of the logo no longer triggers a profile change. With UTVK_PROFILE enabled, check that `Startup restored VKM3 OK` precedes `Startup profile and pipelines ready` for a supported saved version 3 profile. Check the first and final menu status replies against the saved modes.
 
 [Pipeline warmup](Native/PipelineWarmup.inl) starts two compiler workers during loading. Vulkan 1.3 dynamic state handles culling, depth, stencil, bias and vertex strides. The instance stream carries layer, surface and ray flags per draw. Deferred overlays have a separate stream because their draws are reordered. The common opaque path retains a specialized shader. Only the render thread uses the graphics pipeline map. It consumes finished handles on a miss and can build other combinations on demand. A device-local Vulkan cache serves both graphics and compute. Passing motion scale with the transform lets graphics pipelines survive DLSS resolution changes. On map travel the renderer keeps them until the logical device is released.
 
@@ -58,6 +84,8 @@ The bridge applies the requested colour clear and carries linear distance fog wi
 
 [Backend.cpp](Native/Bridge/Backend.cpp) checks the submitted triangle positions against the imported section before using its index lists. The projected error estimate uses the closest depth of the section bounds, projection scale and viewport dimensions. The two thresholds are 1.10 and 1.45 pixels, with 14% hysteresis when moving closer. The original mesh takes precedence within 256 depth units and at horizontal projection scales of 2 or higher. Each reduced buffer is created on first use and charged against the prepared batch budget. Under memory pressure a finer level can be used instead.
 
+With upscaling, ordinary views use the geometric mean of internal and output pixel densities, bounded below at 80% of output density. Zoomed views above a horizontal projection scale of 1 keep the original thresholds. The adjustment affects only raster LOD.
+
 With `UTVK_PROFILE=1`, the static overlap line reports the counts for L1 and L2, triangles saved relative to the submitted draw, and the horizontal projection scale. Compare fixed views before, during and after zoom. A decrease in submitted triangles need not reduce CPU frame time. UE2 visibility and draw submission happen earlier.
 
 The [geometry checks](Native/Bridge/StreamTests/bsp.cpp) cover boundaries, seams and mirrored winding. The [selection checks](Native/Bridge/StreamTests/canvas.cpp) exercise both levels, hysteresis, scope zoom, memory pressure and the separate live-ray path.
@@ -68,9 +96,16 @@ The [geometry checks](Native/Bridge/StreamTests/bsp.cpp) cover boundaries, seams
 
 ## Testing pixel output
 
+For the optional display path, build with `Packaging\native.cmd display-test`. Run `DisplayTest.exe` from `build\Native`. This offscreen GPU test uses an odd-sized target, a black pixel, HUD white on black, a translucent overlay, a scene highlight and a grey exposure chart. It reads back 16-bit floating-point scRGB and 8-bit graded output. Confirm the HDR desktop and physical presentation separately on an HDR monitor.
+
 For image tests on a private HammTest desktop, set `$env:UTVK_TEST_OFFSCREEN='1'` in the test shell. This keeps native rendering, DLSS and readback active while skipping the swapchain. Clear the variable for presentation, window and frame-pacing tests. With `UTVK_PROFILE=1` the Vulkan backend also logs the time spent waiting for fences, acquiring images and presenting them. These waits can dominate a run on an inactive desktop.
 
 ## Measuring frame time
+
+The optional **Frame time graph** keeps 144 real frame intervals. Each generated image shows the same sample until the next real frame. The labels average the latest twelve samples. `UTVK_PROFILE=1` enables per-pass timing without the graph. The driver reads Vulkan timestamps after the existing frame fences signal. It uses the selected queue's valid bit count and the device timestamp period. The `GPU timestamps` line in `VulkanBackend.log` averages 24 frames, skipping gaps between generated-frame submits. These elapsed intervals can include waits within a submission. They are not utilization percentages. CPU collection, submission and GPU execution can overlap.
+
+Compare runs with profiling and the graph off for frame rate. Use a separate diagnostic run to inspect `Render CPU`, `Bridge CPU`, `interface CPU`, `Rigid frame` and `GPU timestamps`. Keep simulation speed, camera, level packages, display size, game options and upscaler fixed. For an A/B test record actual game ticks without generated frames. Warm up each viewpoint and capture screenshots outside the timed interval.
+
 
 With the game closed, run the Sky test on its isolated desktop. It measures 48 game ticks after 32 warm-up ticks at the same camera on CTF-Paydor-Alpha-2. Screenshot readback starts after the timed interval. Compare the same resolution, DLSS mode and lighting settings on the same GPU. The reported rate excludes generated frames and does not measure monitor refresh.
 
@@ -106,11 +141,15 @@ Large terrain layers with fixed lighting can reuse their vertex buffer as the vi
 
 The [bridge](Native/Bridge/Backend.cpp) checks `UTVK_TRACE` once per frame during collection. For triangle lists with 16-bit indices, the CPU cache starts at 32 triangles. This includes many small grass patches. Rigid, alpha-blended terrain grass without vertex lighting shares its immutable local mesh across transforms. Each instance retains its two clip transforms, tint and distance-dependent cutoff. The renderer uses an indexed instanced draw only for adjacent copies of the same mesh with matching view, textures, depth, stencil, fog and material state. A clear or a different draw breaks the run. Other ground cover keeps its streamed fade updates. With `UTVK_PROFILE` enabled, the `Decoded vertices` line counts freshly processed ground cover, terrain and dynamically lit vertices in the sampled frame. These categories can overlap.
 
-With profiling on, compare `Cover frame` in `VulkanBackend.log` to the submitted geometry in `VKDriver.log`. The bridge counts logical draws before GPU instancing. The former log reports how many patches were actually submitted in how many indexed commands. An off-screen patch is still culled by UE2. Both the reused mesh and its individual fades are covered by `StreamTests/canvas.cpp`. The separate shader variant uses the original style index as firstInstance and reads the per-patch transforms from the instance stream.
+With profiling on, compare `Cover frame` in `VulkanBackend.log` to the submitted geometry in `VKDriver.log`. The bridge counts logical draws before GPU instancing. The former log reports how many patches were actually submitted in how many indexed commands. An off-screen patch is still culled by UE2. Both the reused mesh and its individual fades are covered by `StreamTests/canvas.cpp`. The instancing shader uses a dense matrix stream for both cover and eligible opaque rigid meshes. The ordinary style stream retains the draw index. `Rigid frame` counts the rigid instances and their indexed commands. Order, vertex lighting, topology, texture, pipeline and render state must agree for a run to be combined.
 
 For the fixed park view, use `Native/Menu/test_menu.ps1` with `-Performance -Grass`. Check two corresponding runs offline with `Native/Menu/check_benchmark.ps1 -Reference <before> -Candidate <after> -ExpectedGrassInstances 435`. This checks one indexed submission for the park at six samples across both passes on the lighter Alpha-2 map. Use 1508 for the preceding dense layout. The count is specific to this route and map. Omit the option for other views.
 
 On a cache hit, indexed ranges of at least 128 vertices can reuse a shared Vulkan vertex and index buffer. Per-vertex animation, projectors and extra material streams stay on the ordinary path. The `Retained raster` counter is a subset of the reported geometry. Counts include first uploads into the buffer. A draw holds its mesh until submission so replacing a stream mid-frame preserves earlier draws. The buffer starts at 64 MiB plus headroom. It repacks after the frame fence when full. Run `probe.exe Surfaces` to check indexing, rebinding and invalid input, and `StreamTests/canvas.cpp` to check replacement and animation.
+
+Smaller repeated parts and reduced LOD meshes can also use the shared buffer when vertices, lighting and indices match exactly. Before instancing, the bridge tests the bounds of each placement against the four side planes with a guard band for jitter. The ray scene retains off-screen geometry. Under `UTVK_PROFILE=1`, `Raster culling` reports how many placements this removed from the sampled frame. `StreamTests/batch.cpp` checks the frustum edges and shared mesh placements.
+
+The stock red and blue flag lights use 20% gain within 48 units of the camera and return smoothly to full strength by 128 units. This also applies when standing close to a flag base. The ray scene uses the source colour independently of per-mesh UE2 lighting fades.
 
 The `Resident` line in `VKDriver.log` reports how many live triangles stayed on the GPU at the sample and how often the resident list changed in the last 24 frames. `Cache` also counts prepared triangles submitted to the moving BLAS. Every twelve frames the bridge promotes batches with at least eight consecutive appearances. A changed or missing batch leaves immediately. Compare with `Resident GPU` in `VulkanBackend.log` for actual reuse and rebuild counts over 24 ray frames. Empty frames with no rebuild contribute to neither count. Resource replacement can require a fresh upload even when the list is unchanged. `probe.exe Mirror` exercises the separate [live acceleration structures](RayTracing/README.md).
 

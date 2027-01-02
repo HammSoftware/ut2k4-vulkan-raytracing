@@ -202,6 +202,8 @@ namespace Hamm {
         }
 
         static string Format(string source,bool plain=false) {
+            // The embedded guide has no HTML renderer or GitHub image attachments.
+            if(!plain)source=Regex.Replace(source,@"(?s)<!-- showcase:start -->.*?<!-- showcase:end -->","");
             var r=new StringBuilder(@"{\rtf1\ansi\deff0\uc1{\fonttbl{\f0 Segoe UI;}{\f1 Segoe UI Semibold;}{\f2 Consolas;}}{\colortbl;");
             foreach(Color c in new[]{Ink.White,Ink.Grey,Ink.Mint,Ink.Hint})
                 r.Append(@"\red").Append(c.R).Append(@"\green").Append(c.G).Append(@"\blue").Append(c.B).Append(';');

@@ -35,7 +35,8 @@ layout(std430,binding=3) readonly buffer Fireflies {
     vec4 pickupUp;
     uint heatVisible;
 };
-bool hasHeat(){return heatVisible!=0u;}
+bool hasHeat(){return (heatVisible&1u)!=0u;}
+bool hasBloom(){return (heatVisible&2u)!=0u;}
 #include "fireflies.glsl"
 #include "glow.glsl"
 void main() {
@@ -49,7 +50,7 @@ void main() {
         imageStore(result,p,vec4(vec3(z),raw.a));return;
     }
     vec3 base=raw.rgb;
-    bool ao=(options&1u)!=0u, gi=(options&2u)!=0u, bloom=(options&4u)!=0u;
+    bool ao=(options&1u)!=0u, gi=(options&2u)!=0u, bloom=hasBloom();
     if((ao||gi)&&iz>0.00001){
         vec3 c=position(p);
         vec3 N=cross(tangent(p,ivec2(0,1),c),tangent(p,ivec2(1,0),c));

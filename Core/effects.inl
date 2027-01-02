@@ -127,35 +127,49 @@ bool makeEffect(Device& d,Effect& fx,const Pass& p){
 }
 // Visibility can change mid-frame as the camera moves. Keep heat in the
 // per-frame scene data to avoid compiling another pipeline on that turn.
-bool effectPipeline(Device& d,Effect& fx,const Pass& p){
-    auto& pipe=fx.pipe;
-    if(pipe)return true;
+unsigned lightingFlags(const Options& opt){
+    return (opt.ao?1:0)|(opt.gi?2:0)|(opt.depth?8:0)|(opt.rtao?16:0)|(opt.rtgi?32:0);
+}
+LightingPipelines compileLighting(Device& d,VkPipelineLayout layout,bool ray,bool motion,uint32_t flags){
+    LightingPipelines pair{};
     const auto h=d.id;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize=sizeof(LightingSPV);mi.pCode=LightingSPV;
-    if(fx.scene){mi.codeSize=sizeof(raysSPV);mi.pCode=raysSPV;}
-    if(fx.scene&&p.velocity){mi.codeSize=sizeof(raysMotionSPV);mi.pCode=raysMotionSPV;}
+    if(ray){mi.codeSize=sizeof(raysSPV);mi.pCode=raysSPV;}
+    if(ray&&motion){mi.codeSize=sizeof(raysMotionSPV);mi.pCode=raysMotionSPV;}
     VkShaderModule module{};
-    if(d.CreateShaderModule(h,&mi,nullptr,&module)!=VK_SUCCESS)return false;
+    if(d.CreateShaderModule(h,&mi,nullptr,&module)!=VK_SUCCESS)return {};
     VkComputePipelineCreateInfo pc{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    pc.layout=fx.layout;pc.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pc.layout=layout;pc.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     pc.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;pc.stage.module=module;pc.stage.pName="main";
-    uint32_t flags=(d.opt.ao?1:0)|(d.opt.gi?2:0)|(d.opt.bloom?4:0)|(d.opt.depth?8:0)|(d.opt.rtao?16:0)|(d.opt.rtgi?32:0);
     VkSpecializationMapEntry entry{0,0,sizeof(flags)};
     VkSpecializationInfo spec{1,&entry,sizeof(flags),&flags};
     pc.stage.pSpecializationInfo=&spec;
     auto start=std::chrono::steady_clock::now();
-    auto result=d.CreateComputePipelines(h,d.pipelineCache,1,&pc,nullptr,&pipe);
-    if(result==VK_SUCCESS&&fx.scene&&d.opt.rt()&&!d.opt.depth&&!fx.tracePipe){
+    auto result=d.CreateComputePipelines(h,d.pipelineCache,1,&pc,nullptr,&pair.light);
+    if(result==VK_SUCCESS&&ray&&(flags&48u)&&!(flags&8u)){
         // The horizontal trace is independent of the molten bloom variant.
         const uint32_t traceFlags=(flags&48u)|128u;
         spec.pData=&traceFlags;
-        result=d.CreateComputePipelines(h,d.pipelineCache,1,&pc,nullptr,&fx.tracePipe);
+        result=d.CreateComputePipelines(h,d.pipelineCache,1,&pc,nullptr,&pair.trace);
     }
     if(std::getenv("UTVK_PROFILE"))
         log("Lighting pipeline flags %u %.2f ms",flags,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     d.DestroyShaderModule(h,module,nullptr);
-    return result==VK_SUCCESS;
+    if(result!=VK_SUCCESS){
+        if(pair.light)d.DestroyPipeline(h,pair.light,nullptr);
+        if(pair.trace)d.DestroyPipeline(h,pair.trace,nullptr);
+        return {};
+    }
+    return pair;
+}
+bool effectPipeline(Device& d,Effect& fx,const Pass& p){
+    if(fx.pipe)return true;
+    const unsigned flags=lightingFlags(d.opt);
+    const auto pair=compileLighting(d,fx.layout,fx.scene!=nullptr,p.velocity!=nullptr,flags);
+    fx.pipe=pair.light;
+    fx.tracePipe=pair.trace;
+    return fx.pipe!=VK_NULL_HANDLE;
 }
 Effect* prepareEffect(Device& d,VkCommandBuffer cmd,const Pass& p){
     // The renderer passes its opaque attachments before reconstruction and HUD.
@@ -198,7 +212,8 @@ Effect* prepareEffect(Device& d,VkCommandBuffer cmd,const Pass& p){
         auto* data=static_cast<ScreenLighting*>(fx.screenLights->mapped);
         if(p.scene&&p.scene->fireflies.active())memcpy(&data->lights,&p.scene->fireflies,sizeof(FireflyLights));
         else std::memset(&data->lights,0,sizeof(FireflyLights));
-        data->heat=p.heat?1u:0u;
+        // Bloom can change without recompiling the pipeline or the ray scene.
+        data->heat=(p.heat?1u:0u)|(d.opt.bloom?2u:0u);
     }
     return selected;
 }
@@ -242,6 +257,7 @@ bool applyEffect(Device& d,VkCommandBuffer cmd,const Pass& p,Effect& fx){
     if(fx.tracePipe){
         d.CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx.tracePipe);
         d.CmdDispatch(cmd,(p.width+255)/256,p.height,1);
+        d.stamp(cmd,FrameTimes::indirect);
         barriers(comp,comp,{change(fx.indirect.img,color,general,general,accessW,accessR)});
     }
     d.CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx.pipe);

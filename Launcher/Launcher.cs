@@ -12,9 +12,9 @@ using System.Windows.Forms;
 
 namespace Hamm {
     sealed partial class LaunchWindow : DarkForm {
-        const int W=900,H=620;
+        const int W=900,H=692;
         internal const string Caption="Vulkan for UT2K4";
-        const int CardTop=188, CardStep=116;
+        const int CardTop=188, CardStep=105;
         readonly string root;
         readonly Dictionary<Control,Rectangle> layout=new Dictionary<Control,Rectangle>();
         readonly TextBox location=new TextBox();
@@ -65,7 +65,7 @@ namespace Hamm {
             remove=new Tile[components.Length];
             for(int i=0;i<components.Length;i++) {
                 Component item=components[i];
-                int y=CardTop+31+i*CardStep;
+                int y=CardTop+25+i*CardStep;
                 if(item.Id=="Lab") {
                     launchLab=ButtonAt("Launch Lab",410,y,132,43,LaunchGame,"install");
                     launchLab.AccessibleName="Launch DM-VulkanLab";
@@ -77,9 +77,9 @@ namespace Hamm {
                 remove[i].AccessibleName="Uninstall "+item.Title;
                 tip.SetToolTip(remove[i],"Only unchanged files installed by this installer will be removed.");
             }
-            refresh=ButtonAt("Refresh",505,550,99,43,delegate{ ValidatePath(); });
-            viewLog=ButtonAt("View log",615,550,99,43,ShowLog);
-            launch=ButtonAt("Launch game",726,550,143,43,LaunchGame,"play");
+            refresh=ButtonAt("Refresh",505,622,99,43,delegate{ ValidatePath(); });
+            viewLog=ButtonAt("View log",615,622,99,43,ShowLog);
+            launch=ButtonAt("Launch game",726,622,143,43,LaunchGame,"play");
             Shown+=delegate{ RefreshInstallation(); };
             ValidatePath();
             ResumeLayout(false);
@@ -375,21 +375,21 @@ namespace Hamm {
             for(int i=0;i<components.Length;i++) {
                 int y=CardTop+i*CardStep;
                 Component item=components[i];
-                Ink.Box(g,31,y,838,105,11,Ink.Card,Ink.Line);
-                Ink.Symbol(g,50,y+28,item.Id);
-                Ink.Label(g,item.Title,112,y+10,420,30,19,Ink.White,true);
+                Ink.Box(g,31,y,838,94,11,Ink.Card,Ink.Line);
+                Ink.Symbol(g,50,y+23,item.Id);
+                Ink.Label(g,item.Title,112,y+6,420,30,19,Ink.White,true);
                 if(item.Id=="Driver") {
-                    Ink.Box(g,350,y+13,113,25,12,Color.FromArgb(49,39,35),Color.FromArgb(104,75,58));
-                    Ink.Label(g,"Experimental",350,y+13,113,25,13,Ink.Hint,true,true);
+                    Ink.Box(g,350,y+9,113,25,12,Color.FromArgb(49,39,35),Color.FromArgb(104,75,58));
+                    Ink.Label(g,"Experimental",350,y+9,113,25,13,Ink.Hint,true,true);
                 }
                 int textWidth=item.Id=="Lab"?290:426;
-                Ink.Label(g,item.Description,112,y+41,textWidth,22,14.3f,Ink.Grey);
+                Ink.Label(g,item.Description,112,y+37,textWidth,22,14.3f,Ink.Grey);
                 var tone=item.Id=="Driver" && (unverified || item.BackupOffered)?Ink.Hint:
                     item.Present && item.Owned?Ink.Mint:Ink.Grey;
-                Ink.Label(g,item.State,112,y+65,textWidth,23,13.7f,tone,true);
+                Ink.Label(g,item.State,112,y+60,textWidth,23,13.7f,tone,true);
             }
-            using(var dot=new SolidBrush(error?Ink.Hint:busy?Color.SkyBlue:Ink.Mint))g.FillEllipse(dot,34,567,8,8);
-            Ink.Label(g,status,55,553,437,36,14.5f,error?Ink.Hint:Ink.Grey);
+            using(var dot=new SolidBrush(error?Ink.Hint:busy?Color.SkyBlue:Ink.Mint))g.FillEllipse(dot,34,639,8,8);
+            Ink.Label(g,status,55,625,437,36,14.5f,error?Ink.Hint:Ink.Grey);
         }
 
         // Draw into an already occupied surface, as the WinForms double
@@ -422,15 +422,15 @@ namespace Hamm {
             using(var window=new LaunchWindow(AppDomain.CurrentDomain.BaseDirectory)) {
                 if(window.FormBorderStyle!=FormBorderStyle.FixedSingle || window.MaximizeBox)return 10;
                 var cards=new[]{window.install[0],window.remove[0],window.install[1],window.remove[1],
-                                window.launchLab,window.install[2],window.remove[2],window.refresh};
+                                window.install[2],window.remove[2],window.launchLab,window.install[3],window.remove[3],window.refresh};
                 for(int i=1;i<cards.Length;i++)
                     if(cards[i].TabIndex<=cards[i-1].TabIndex)return 28;
                 window.location.Text="";
                 foreach(float scale in new[]{.84f,1f,1.25f,2f,1f}) {
                     window.ClientSize=Dimensions(scale);
                     window.Arrange();window.Arrange();
-                    if(window.install[1].Bottom>=window.launchLab.Top || window.launchLab.Top!=window.install[2].Top ||
-                       window.launchLab.Right>=window.install[2].Left || window.launchLab.Bottom>=window.refresh.Top)return 29;
+                    if(window.install[2].Bottom>=window.launchLab.Top || window.launchLab.Top!=window.install[3].Top ||
+                       window.launchLab.Right>=window.install[3].Left || window.launchLab.Bottom>=window.refresh.Top)return 29;
                     foreach(var control in window.layout.Keys) {
                         var tile=control as Tile;
                         if(tile!=null && tile.Kind=="header" && !window.CheckHeaderPaint(tile))return 15;

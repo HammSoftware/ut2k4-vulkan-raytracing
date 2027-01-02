@@ -7,7 +7,6 @@ struct Renderer::Impl {};
 Renderer::Renderer(Extent,Options,void*) {}
 Renderer::Renderer() {}
 void Renderer::attach(Extent,void*,const char*) {}
-void Renderer::pollStartup(){}
 Renderer::~Renderer()=default;
 std::string Renderer::control(std::u16string_view){return {};}
 Stats Renderer::stats() const {return {};}
@@ -119,6 +118,12 @@ static int checkStaticLod(bool reversed){
     // At 450 units, only an already selected medium level should remain.
     if(!check(full,450,0)||!check(full,600,1)||!check(full,450,1)||!check(full,400,0))return 433;
     if(!check(full,1550,1)||!check(full,1800,2)||!check(full,1550,2)||!check(full,1400,1))return 434;
+    v.lodScale=.8f;
+    if(!check(full,1400,2)||!check(full,250,0))return 441;
+    s.proj.m[0]=1.05f;
+    if(!check(full,1400,1))return 442;
+    s.proj.m[0]=1.f;
+    v.lodScale=1.f;
     // Raster-only matches supply ordering without claiming the live ray
     // geometry or setting a skin (including with a mirrored actor).
     part.rasterOnly=true;
@@ -229,6 +234,13 @@ int main(){
         const auto lamp=L"VULKANMENU HEADLAMP 4,-6,25 1000,16384,0";
         if(command(lamp)!="OFF")return 287;
         v.traceWorld=v.foundView=v.relightPoses=true;
+        auto camera=car.State();
+        camera.proj.m[15]=0;
+        v.history.previous(camera,camera.proj,false);
+        const utvk::RayLight flag{{10,20,30},175,{.14f,.07f,.07f},1.f};
+        SetFlagLight(car,flag);SetFlagLight(car,flag);
+        if(v.world.frameLights.size()!=1)return 443;
+        v.world.frameLights.clear();
         if(command(lamp)!="OK"||command(L"VULKANMENU HEADLAMP nan,0,0 0,0,0")!="OFF")return 288;
         car.EndFrame();
         const auto& scene=v.world;
@@ -430,12 +442,31 @@ int main(){
             Color4f result[4];
             const auto count=1+k%kMaxLights;
             vertexLighting4(state,group,lights,count,result);
+            uint32_t packed[4];
+            Vec3 nx{-.08f,.7f,-.2f},ny{0.f,.42f,.27f},nz{1.3f,.04f,1.8f};
+            worldNormals4(group,nx,ny,nz,packed);
             for(unsigned i=0;i<4;++i){
                 auto scalar=vertexLighting(state,group[i],lights,count);
                 if(memcmp(&scalar,&result[i],sizeof(scalar)))return 298;
+                int8_t normal[4]{};
+                worldNormal(group[i],nx,ny,nz,normal);
+                if(memcmp(normal,packed+i,4))return 306;
             }
         }
+        puts("Packed normals match scalar rotation, nonuniform scaling and the zero marker");
         puts("Packed dynamic vertex lighting matches scalar RGB and alpha bit for bit");
+        auto channel=[](float f){return uint32_t(std::clamp(f,0.f,255.f)+.5f);};
+        for(unsigned k=0;k<8192;++k){
+            Color4f tint{1+sample(),1+sample(),1+sample(),1+sample()};
+            Color4f scale{1+sample(),1+sample(),1+sample(),1+sample()};
+            const auto r=sample()*512,g=sample()*512,b=sample()*512;
+            const auto a=k&255u;
+            const auto expected=channel(r*tint.r*scale.r)|(channel(g*tint.g*scale.g)<<8)|
+                                (channel(b*tint.b*scale.b)<<16)|(channel(a*tint.a*scale.a)<<24);
+            if(tintedColor(tint,scale,r,g,b,a)!=expected)return 301;
+        }
+        if(tintedColor({},{},.5f,254.5f,255.5f,128)!=0x80ffff01u)return 302;
+        puts("Packed RGBA modulation matches scalar saturation and rounding passed");
     }
 #endif
     static UrGLBackend backend;
@@ -889,8 +920,47 @@ int main(){
         s.useDynamicLighting=true;
         submit();submit();
         if(v.draws.back().mesh||v.verts.size()!=start+768)return 103;
+        s.useDynamicLighting=false;
+        // The dynamic key can evict the earlier static preparation. Restore
+        // the stationary object before testing two successive cache hits.
+        submit();
+        const auto x=s.model.m[12];
+        s.model.m[12]=x+12;
+        submit();submit();
+        s.model.m[12]=x;
+        submit();
+        const auto& left=v.draws[v.draws.size()-2];
+        const auto& right=v.draws.back();
+        if(!left.joinsRigid(right)||left.current.column[12]==right.current.column[12])return 206;
+        s.useDynamicLighting=true;
         stream.vbo=1;
+        puts("Separate model transforms submit identical retained vertices for rigid instancing");
         puts("Retained raster meshes, mid-frame VBO replacement and per-vertex motion bypass passed");
+    }
+    {
+        utvk::Vertex verts[192]{};
+        uint32_t ids[]={0,1,2};
+        auto share=[&](bool enabled=true){return v.memory.raster(verts,192,ids,3,enabled);};
+        auto mesh=share();
+        if(!mesh||share()!=mesh||share(false)==mesh)return 201;
+        // Changes outside the sampled hash positions still have to miss.
+        verts[11].worldNormal[0]=1;
+        auto normal=share();
+        if(!normal||normal==mesh||share()!=normal)return 202;
+        verts[29].color=123;
+        auto colour=share();
+        if(colour==normal)return 203;
+        ids[2]=9;
+        auto changed=share();
+        if(changed==colour)return 204;
+        std::weak_ptr<const utvk::RasterMesh> last=changed;
+        changed.reset();
+        if(!last.expired()||!share())return 205;
+        auto detail=v.memory.raster(verts,32,ids,3,true);
+        if(v.memory.raster(verts,32,ids,3,true)!=detail)return 207;
+        verts[27].lu=.125f;
+        if(v.memory.raster(verts,32,ids,3,true)==detail)return 208;
+        puts("Retained raster aliases require identical vertices, lighting and indices, and expire weakly");
     }
     // A rotating pickup can reuse model-space positions across different
     // poses. A replacement of either source buffer must take effect at once.
@@ -913,6 +983,22 @@ int main(){
             return v.verts[v.draws.back().first].x;
         };
         if(model(1)!=0||model(-1)!=0||v.memory.models.size()!=1)return 110;
+        // A rotating pickup must still receive its current lighting when
+        // admission to the prepared cache is deferred. Once motion stops,
+        // the cached path should resume automatically.
+        s.useDynamicLighting=true;
+        const auto initial=v.memory.reused;
+        for(unsigned i=1;i<=5;++i){
+            s.ambientLight={float(i)/10,0.f,0.f,1.f};
+            model(float(i)*.08f);
+            const auto& d=v.draws.back();
+            if(d.mesh||(v.verts[d.first].color&255u)!=uint32_t(float(i)*25.5f+.5f))return 303;
+        }
+        if(v.memory.reused!=initial)return 304;
+        model(.08f*5);model(.08f*5);
+        if(v.memory.reused!=initial+256)return 305;
+        s.useDynamicLighting=false;s.ambientLight={};
+        puts("Rotating cache admissions preserve live colours and resume after settling");
         src[0]=3;
         s.indexBufferHandle=backend.UploadIndexBuffer(556,2,src,sizeof(src),2);
         if(model(-1)!=3)return 111;
@@ -1406,9 +1492,33 @@ int main(){
     mat.combineOp=CombineOp::AlphaBlendWithMask;
     draw();
     if(!v.draws.back().emissive||v.draws.back().surface!=D::LightningDisplay||
-       v.draws.back().lightmap!=433||v.draws.back().layers!=D::MaskedDiffuse)return 184;
+       v.draws.back().lightmap!=433||v.draws.back().layers!=D::MaskedDiffuse||v.draws.back().environment)return 184;
+    SetWeaponFinish(backend,W::LightningSight);
+    draw();
+    if(!v.draws.back().emissive||!v.draws.back().environment||
+       v.draws.back().surface!=(D::HalfReflection|D::LightningDisplay)||
+       v.draws.back().lightmap!=433||v.draws.back().layers!=D::MaskedDiffuse)return 237;
+    v.foreground=false;
+    draw();
+    if(v.draws.back().environment||v.draws.back().surface&D::LightningDisplay)return 238;
     SetWeaponFinish(backend,W::None);
     puts("CTF colour, sky, lava, fog, weapon finishes on held, pickup and mirrored meshes passed");
+
+    mat=MaterialDesc{};
+    mat.stages[0].isValid=true;mat.stages[0].texCacheId=877;
+    v.memory.texture.try_emplace(877);
+    const unsigned coating=D::HalfReflection|D::Reflection20;
+    const unsigned reflectance=D::HalfReflection|D::Reflection50|D::QuarterReflection;
+    TagLaminate(backend,877,false);
+    draw();
+    if(!v.draws.back().environment||(v.draws.back().surface&reflectance)!=(coating|D::QuarterReflection))return 281;
+    TagLaminate(backend,877,true);
+    draw();
+    if(!v.draws.back().environment||(v.draws.back().surface&reflectance)!=coating)return 282;
+    mat.blendMode=BlendMode::AlphaBlend;
+    draw();
+    if(v.draws.back().environment)return 283;
+    puts("Opaque varnish, enamel and polished stone reflectance and translucent isolation passed");
 
     // Rankin's panes share a single bitmap for diffuse and opacity.
     // A web or another shader using different opacity must not inherit it.

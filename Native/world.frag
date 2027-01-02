@@ -149,6 +149,7 @@ vec4 impactSample(vec2 uv,vec2 dx,vec2 dy){
 void main(){
     bool decal=(layers&16u)!=0u;
     bool replaceEnv=(material&1u)!=0u;
+    bool lightningDisplay=(surface&(67108864u|256u|32u|33554432u))==67108864u;
     bool sewer=(surface&134217728u)!=0u;
     bool icy=(surface&0x40000000u)!=0u;
     bool continuous=(sewer||icy)&&(surface&262144u)!=0u;
@@ -291,7 +292,8 @@ void main(){
     }
     // Only the first-person Classic Sniper lens combines the display
     // and metal flags. Neither the scope housing nor a mirror pose does.
-    bool scope=(surface&(67108864u|256u))==(67108864u|256u);
+    bool lightningSight=lightningDisplay&&replaceEnv;
+    bool scope=lightningSight||(surface&(67108864u|256u))==(67108864u|256u);
     bool magnifier=(surface&(67108864u|32u))==(67108864u|32u);
     vec4 sight=vec4(0.);
     bool visibleGloss=(mode!=5u||envMask!=0.)&&gloss!=0.&&
@@ -331,10 +333,12 @@ void main(){
                 sight.a=(1.-smoothstep(.45,.505,length(uv)))*smoothstep(.08,.30,incidence);
             }
         }else if(scope){
-            // sniper2 is a 256-square BC3 atlas. The reticle is offset
-            // from the mesh centre. Its glass has alpha >= 238/255.
-            vec2 uv=(sampleUV*256.-vec2(120.5,129.5))/96.;
-            sight.a=(1.-smoothstep(.88,.995,length(uv)))*smoothstep(.72,.91,source.a);
+            // Both stock reticles are offset in their UV charts. The
+            // Lightning Gun uses its whole screen, including the area
+            // outside the ring. Only the Classic has a glass alpha mask.
+            vec2 uv=lightningSight?(sampleUV*512.-vec2(257.,350.5))/136.:
+                                   (sampleUV*256.-vec2(120.5,129.5))/96.;
+            sight.a=lightningSight?1.:(1.-smoothstep(.88,.995,length(uv)))*smoothstep(.72,.91,source.a);
             // Follow weapon handedness while keeping the sight aligned
             // with the player's actual aim, independent of weapon FOV.
             vec2 axes=sign(vec2(dFdx(sampleUV.x),dFdy(sampleUV.y)));
@@ -349,9 +353,21 @@ void main(){
             }
         }
         // The lens redirects the existing reflection ray, once per pixel.
-        incoming=traceSpecular(origin,dir,reach,found,scope&&sight.a>0.);
+        vec3 unusedTravel;
+        incoming=traceSpecular(origin,dir,reach,found,scope&&sight.a>0.,unusedTravel);
         if(magnifier){
             sight.rgb=clamp(incoming,0.,1.)*vec3(.97,.995,1.)+vec3(.012,.023,.027);
+        }else if(lightningSight){
+            // SniperScreen1 is BC1 without alpha. Key out just the blue
+            // background, retaining dark ticks, bright text and the
+            // reticle even in filtered mip levels. The panning layer
+            // modulates the backlight, never the direction of the ray.
+            vec3 delta=abs(source.rgb-vec3(59.,126.,189.)/255.);
+            float ink=smoothstep(.018,.155,max(delta.r,max(delta.g,delta.b)));
+            vec3 view=clamp(incoming,0.,1.);
+            float luma=dot(view,vec3(.2126,.7152,.0722));
+            vec3 glass=vec3(.035,.14,.245)+mix(view,vec3(luma),.55)*vec3(.66,.93,1.08);
+            sight.rgb=mix(glass,source.rgb,ink);
         }else if(scope&&sight.a>0.){
             // Pale markings are painted into the red glass. Recover the
             // original fine ticks and rings before the material blend.
@@ -378,8 +394,8 @@ void main(){
             float grazing=1.-clamp(-dot(incident,N),0.,1.);
             float fresnel=grazing*grazing*grazing;
             paneReflectance=sewer?.14+.43*fresnel:icy?(river?.22:.16)+.52*fresnel:river?.07+.30*fresnel:.26+.58*fresnel;
-            // A ray leaving the level has no sky texture to reflect.
-            if(!found)paneReflectance*=.25;
+            // Maps without a usable sky retain the subdued fallback.
+            if(!found&&(rayFlags&32u)==0u)paneReflectance*=.25;
         }else if(mode==21u){
             float grazing=1.-clamp(-dot(incident,N),0.,1.);
             paneReflectance=.18+.82*grazing*grazing*grazing*grazing*grazing;
@@ -519,15 +535,26 @@ void main(){
         // All implicit texture derivatives are complete. Skip shadow
         // queries on rejected cutouts, keeping the later glass opacity.
         if(!motionPool&&!(replaceEnv&&(surface&32u)!=0u)&&!(c.a>lightUV.w))discard;
-        if(mode!=3u)direct=lighting(point,N,mode==13u&&(layers&4u)!=0u);
+        vec3 highlight=vec3(0.);
+        uint coating=(style.z>>8u)&7u;
+        if(mode!=3u)direct=lighting(point,N,mode==13u&&(layers&4u)!=0u,coating,-incident,highlight);
 #endif
         // Replace the baked irradiance (vertex RGB or lightmap) only on
         // diffuse receivers. Terrain weights and alpha still come from UE2.
         if(mode==3u)c.rgb=source.rgb;
         else c.rgb=diffuse*direct;
+#ifdef RAY_SURFACE
+        if(coating!=0u){
+            // Conductors inherit their albedo tint. Dielectric highlights
+            // remain neutral, with less gloss on dark seams and tile grout.
+            vec3 spec=coating==3u?mix(vec3(.32),diffuse,.68):
+                      vec3(.38+.62*smoothstep(.03,.46,dot(diffuse,vec3(.27,.63,.1))));
+            c.rgb+=max(vec3(0.),1.-c.rgb)*spec*min(highlight,vec3(.5));
+        }
+#endif
     }
     if(mode==8u)c.rgb*=c.a;
-    if((surface&(67108864u|256u|32u|33554432u))==67108864u){
+    if(lightningDisplay&&!replaceEnv){
         // Keep the scope markings and lower readout visible when the
         // weapon faces away from the light. The reticle's panning mask
         // gently modulates the backlight, never the metal housing.
@@ -658,6 +685,10 @@ void main(){
         bool shell=(surface&64u)!=0u;
         float coverage=shell?opacity*(2.-opacity):opacity;
         float alpha=paneReflectance+(1.-paneReflectance)*coverage;
+        // A slightly denser green edge at grazing angles. Preserve the
+        // authored transmission, the reflection and all silhouette alpha.
+        float path=smoothstep(.10,.82,paneReflectance);
+        c.rgb*=mix(vec3(1.),vec3(.886,.991,.964),path);
         c.rgb=mix(c.rgb,incoming,paneReflectance/alpha);
         c.a=shell?1.-sqrt(1.-paneReflectance)*(1.-opacity):alpha;
     }else if(replaceEnv&&solidIce){
@@ -683,7 +714,7 @@ void main(){
         vec3 plasma=vec3(.015,.39,.01)+min(vec3(.985,.61,.99),pulse*vec3(1.25,.62,1.25));
         c.rgb=mix(c.rgb,plasma,.5);
     }
-    uint ammoId=simple?0u:style.z>>2u;
+    uint ammoId=simple?0u:(style.z>>2u)&15u;
     if(ammoId!=0u)c.rgb=ammoSurface(ammoId,sampleUV,source.rgb,c.rgb);
     if((surface&1024u)!=0u&&ammoId==0u){
         float intensity=sqrt(clamp(source.g,0.,1.));
@@ -714,6 +745,7 @@ void main(){
     // Independent points reflected by first-person, dropped and carried
     // weapons. Preserve the authored roughness and any dark gloss mask.
     if((surface&256u)!=0u)c.rgb+=max(vec3(0.),1.-c.rgb)*weaponGlints;
+    if(lightningSight&&(layers&4u)!=0u)sight.rgb*=.92+.08*auxiliary.a;
     if(scope||magnifier)c.rgb=mix(c.rgb,sight.rgb,sight.a);
 #endif
     // UE2 uses GREATER. A transparent texel with AlphaRef=0 must not write

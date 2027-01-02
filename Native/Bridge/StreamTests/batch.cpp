@@ -73,6 +73,39 @@ static void boundaries(){
     }
 }
 
+static void rigidRuns(){
+    utvk::Vertex verts[3]{};
+    uint32_t ix[3]={0,1,2};
+    Draw a{};
+    a.opaqueCoverage=true;a.texture=11;a.count=a.indexCount=3;
+    a.mesh=std::make_shared<const utvk::RasterMesh>(verts,3,ix,3);
+    auto b=a;
+    b.current.column[12]=12;b.previous.column[12]=6;
+    check(a.joinsRigid(b),"translated retained mesh with its own motion");
+    for(auto field:{&Draw::clearDepth,&Draw::clearColor,&Draw::clearStencil,&Draw::ui,&Draw::staticProjector,
+                    &Draw::coverInstance,&Draw::zWrite,&Draw::zTest,&Draw::environment,&Draw::opaqueCoverage}){
+        Draw x=b;x.*field=!(x.*field);
+        check(!a.joinsRigid(x)&&!x.joinsRigid(a),"incompatible rigid render state");
+    }
+    Draw changed=b;
+    changed.finish=utvk::Finish::Metal;
+    check(!a.joinsRigid(changed),"material finish changed");
+    changed=b;changed.mesh=std::make_shared<const utvk::RasterMesh>(verts,3,ix,0);
+    check(!changed.joinsRigid(changed),"visibility list not retained");
+    changed=b;changed.layers=Draw::SharedMask;
+    check(!changed.joinsRigid(changed),"extra material inputs");
+    changed=b;changed.texture=20;
+    auto c=b;c.coverInstance=true;
+    const Draw mixed[]={a,b,b,changed,c,a,b,Draw{}};
+    std::vector<utvk::InstanceRun> runs;
+    check(utvk::planInstances(mixed,8,runs)==6&&runs.size()==8,"dense packing including single cover");
+    check(runs[0].first==0&&runs[0].count==3&&runs[1].first==1&&runs[1].count==2&&
+          !runs[3].count&&runs[4].first==3&&runs[4].count==1&&runs[5].first==4&&
+          runs[5].count==2&&!runs[7].count,"instance ranges and split subpasses");
+    check(!utvk::planInstances(mixed,1,runs)&&runs.empty(),"no stale instances in the next frame");
+    puts("Rigid instancing, incompatible states and mixed density passed");
+}
+
 static void coverRuns(){
     utvk::Vertex verts[3]{};
     uint32_t ix[3]={0,1,2};
@@ -168,8 +201,37 @@ static void bench(unsigned run,bool indexed){
            indexed?"indexed":"linear",run,count,draws.size(),(us[99]+us[100])*.5,us[189]);
 }
 
+static void visibility(){
+    utvk::Vertex v[3]={{-1.f,-1.f,0.f},{1.f,-1.f,0.f},{0.f,1.f,0.f}};
+    uint32_t ix[]={0,1,2};
+    Draw centre{};
+    centre.mesh=std::make_shared<const utvk::RasterMesh>(v,3,ix,3);
+    centre.opaqueCoverage=true;
+    centre.w=1920;centre.h=1200;
+    centre.count=centre.indexCount=3;
+    auto& m=centre.current.column;
+    m[0]=m[5]=m[10]=m[15]=1;
+    for(unsigned axis:{12u,13u})for(float sign:{-1.f,1.f}){
+        Draw placed=centre;
+        placed.current.column[axis]=sign*2;
+        check(!urgl::outsideView(placed),"touching edge survives");
+        placed.current.column[axis]=sign*2.002f;
+        check(!urgl::outsideView(placed),"jitter guard band");
+        placed.current.column[axis]=sign*2.1f;
+        check(urgl::outsideView(placed),"offscreen instance");
+        std::vector<Draw> list{centre,placed,centre};
+        std::vector<uint32_t> indices;
+        check(groupDraws(list,indices)==1&&list.size()==2,"only remove invisible placement");
+        placed.clearDepth=true;
+        check(!urgl::outsideView(placed),"preserve side effects");
+        placed.clearDepth=false;placed.current.column[3]=3;
+        check(!urgl::outsideView(placed),"straddles eye plane");
+    }
+}
 int main() try {
     boundaries();
+    visibility();
+    rigidRuns();
     coverRuns();
     geometry();
     bench(1,true);

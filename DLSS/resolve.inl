@@ -2,6 +2,7 @@ namespace sr {
 // One NGX feature per render device. The opaque pass writes the three
 // input attachments directly. No image-space motion estimation is used.
 struct State {
+    Providers other;
     Info data;
     NVSDK_NGX_Parameter* params{};
     NVSDK_NGX_Handle* feature{};
@@ -15,6 +16,7 @@ struct State {
         log("NVIDIA DLSS %s failed: 0x%08x",op,r);return false;
     }
     void clear(Device& d){
+        other.clearSR();
         std::lock_guard<std::mutex> guard(apiLock);
         if(feature)log("NVIDIA DLSS evaluations %u",completed);
         if(feature)NVSDK_NGX_VULKAN_ReleaseFeature(feature);
@@ -32,6 +34,7 @@ struct State {
         StartupTimer startup;
         std::lock_guard<std::mutex> guard(apiLock);
         full={d.width,d.height,1};low=full;
+        if(other.intel||other.amd)return other.discover(d,full);
         if(!ok(NVSDK_NGX_VULKAN_Init_with_ProjectID(project,NVSDK_NGX_ENGINE_TYPE_CUSTOM,engine,data.path,
             d.instance,d.gpu,d.id,d.gi,d.get,&data.common),"init"))return false;
         initialized=true;
@@ -60,6 +63,13 @@ struct State {
         std::lock_guard<std::mutex> guard(apiLock);
         low=full;
         const auto mode=d.opt.resolution;
+        if(other.amd||other.intel){
+            low=other.sizes[unsigned(mode)];
+            if(!low.width||!low.height||!other.createSR(d,full,mode))return false;
+            log("%s: %ux%u -> %ux%u",other.intel?"Intel XeSS":"AMD FSR",low.width,low.height,full.width,full.height);
+            return surface(d,output,full,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_STORAGE_BIT,VK_IMAGE_ASPECT_COLOR_BIT);
+        }
         const auto quality=mode==Quality::DLAA?NVSDK_NGX_PerfQuality_Value_DLAA:
             mode==Quality::Performance?NVSDK_NGX_PerfQuality_Value_MaxPerf:
             mode==Quality::Balanced?NVSDK_NGX_PerfQuality_Value_Balanced:NVSDK_NGX_PerfQuality_Value_MaxQuality;
@@ -68,7 +78,7 @@ struct State {
             !ok(NGX_DLSS_GET_OPTIMAL_SETTINGS(params,full.width,full.height,quality,
                 &low.width,&low.height,&mx,&my,&nx,&ny,&sharp),"resolution"))return false;
         if(!low.width||!low.height||low.width>full.width||low.height>full.height)return false;
-        if(!surface(d,output,full,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|
+        if(!surface(d,output,full,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_STORAGE_BIT,VK_IMAGE_ASPECT_COLOR_BIT))return false;
         NVSDK_NGX_DLSS_Create_Params cp{};
         cp.Feature={low.width,low.height,full.width,full.height,quality};
@@ -86,12 +96,17 @@ struct State {
         unsigned i=(sequence++%phases)+1;
         x=halton(i,2);y=halton(i,3);
     }
-    bool evaluate(Device& d,VkCommandBuffer cmd,Surface& color,Surface& z,Surface& velocity,bool cut){
+    bool evaluate(Device& d,VkCommandBuffer cmd,Surface& color,Surface& z,Surface& velocity,bool cut,const RayScene* scene){
         auto now=std::chrono::steady_clock::now();
         float ms=std::chrono::duration<float,std::milli>(now-prev).count();
         bool reset=cut||!history||ms>180.f;
         resetFrame=reset;
         prev=now;
+        if(other.amd||other.intel){
+            other.delta=reset?16.f:ms;
+            if(!other.resolve(cmd,color,z,velocity,output,full,low,x,y,scene,reset))return false;
+            history=true;++completed;return true;
+        }
         constexpr auto c=VK_IMAGE_ASPECT_COLOR_BIT;
         auto resource=[](Surface& a,VkFormat format,VkExtent3D size,VkImageAspectFlags mask,bool write){
             return NVSDK_NGX_Create_ImageView_Resource_VK(a.view,a.img,{mask,0,1,0,1},format,size.width,size.height,write);

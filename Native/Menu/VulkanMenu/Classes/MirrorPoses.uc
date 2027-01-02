@@ -7,6 +7,18 @@ class MirrorPoses extends Interaction;
 var LevelInfo StationLevel;
 var array<Actor> Stations;
 var array<Pickup> FixedPickups;
+var array<Pickup> LiveItems;
+// Class and formatted position are safe across actor slot reuse. Keep
+// neither a persistent pointer to a dynamic pickup nor its visibility.
+struct CachedLight
+{
+    var class<Actor> Kind;
+    var int Radius;
+    var vector Centre;
+    var string Token;
+};
+var array<CachedLight> LightSlots;
+var int NextLight;
 var array<Actor> FixedVehicles, VehicleParts;
 struct RestPose
 {
@@ -43,6 +55,8 @@ struct PickupPose
     var StaticMesh Model;
     var Material Skin[4];
     var int NumSkins, Light;
+    var int LastYaw;
+    var string ReplayToken;
     var vector Origin, Scale, Pivot;
     var rotator Angles;
     var float Size;
@@ -81,6 +95,8 @@ event NotifyLevelChange()
     StationLevel=None;
     Stations.Length=0;
     FixedPickups.Length=0;
+    LiveItems.Length=0;
+    LightSlots.Length=0;
     FixedVehicles.Length=0;
     VehicleParts.Length=0;
     Parked.Length=0;
@@ -204,16 +220,32 @@ function int PickupKind(Pickup A)
 // item must leave no glow while it sleeps or respawns.
 function PickupLight(PlayerController PC,Pickup A)
 {
-    local int Radius;
+    local int Radius,I;
     local vector Centre;
     if (A==None || A.bHidden || A.bDeleteMe || A.DrawType==DT_None ||
         A.bOnlyOwnerSee || SkyZoneInfo(A.Region.Zone)!=None)
         return;
-    Radius=PickupKind(A);
+    I=NextLight++;
+    if (I>=LightSlots.Length) LightSlots.Length=I+1;
+    if (LightSlots[I].Kind!=A.Class)
+    {
+        LightSlots[I].Kind=A.Class;
+        LightSlots[I].Radius=PickupKind(A);
+        LightSlots[I].Token="";
+    }
+    Radius=LightSlots[I].Radius;
     if (Radius==0) return;
     if (Radius==150) Centre=vect(0,0,13.2);
-    Centre=A.Location + (((Centre-A.PrePivot)*A.DrawScale3D*A.DrawScale) >> A.Rotation);
-    LightText=LightText$" "$Radius @ Centre;
+    if (Centre==A.PrePivot)
+        Centre=A.Location;
+    else
+        Centre=A.Location + (((Centre-A.PrePivot)*A.DrawScale3D*A.DrawScale) >> A.Rotation);
+    if (LightSlots[I].Token=="" || LightSlots[I].Centre!=Centre)
+    {
+        LightSlots[I].Centre=Centre;
+        LightSlots[I].Token=" "$Radius @ Centre;
+    }
+    LightText=LightText$LightSlots[I].Token;
     ++LightCount;
     if (LightCount==4)
         SendLights(PC);
@@ -354,7 +386,14 @@ function ReplayItems(Canvas C,PlayerController PC)
 
 function QueueReplay(Canvas C,PlayerController PC,Actor A,int I)
 {
-    Replay=Replay$" "$((I<<16) | (A.Rotation.Yaw & 65535));
+    local int Yaw;
+    Yaw=A.Rotation.Yaw & 65535;
+    if (Poses[I].LastYaw!=Yaw || Poses[I].ReplayToken=="")
+    {
+        Poses[I].LastYaw=Yaw;
+        Poses[I].ReplayToken=" "$((I<<16) | Yaw);
+    }
+    Replay=Replay$Poses[I].ReplayToken;
     Pending[PendingCount]=I;
     PendingSource[PendingCount]=A;
     ++PendingCount;
@@ -612,13 +651,14 @@ function PostRender(Canvas C)
     local PlayerController PC;
     local Pawn P;
     local Actor FX;
-    local int I,J,K,R;
+    local int I,J,K,R,N;
     local Pickup Item;
     local string Mode, SkinList, SkinPath;
     local int Slot;
     local Emitter Lamp;
     local Projectile Orb;
     local xEmitter Shaft;
+    local bool UpdateSky;
     if (C == None || C.Viewport == None)
         return;
     PC = C.Viewport.Actor;
@@ -635,6 +675,7 @@ function PostRender(Canvas C)
     BeginPulses();
     LightText="";
     LightCount=0;
+    NextLight=0;
     for (I=0; I<FixedPickups.Length; ++I)
         PickupLight(PC,FixedPickups[I]);
     for (I=0; I<FixedEffects.Length; ++I)
@@ -662,6 +703,8 @@ function PostRender(Canvas C)
         PC.ConsoleCommand("VULKANMENU ENDPOSE");
         return;
     }
+    // Let the bridge pace the sky updates. Reuse the actor walk below.
+    UpdateSky=PC.ConsoleCommand("VULKANMENU SKY")=="SYNC";
     // A projectile's glow, sparks, trail or beam are usually independent
     // actors. Some have no owner and others outlive the projectile itself.
     // Collect their current world-space draws, including off-screen actors.
@@ -674,10 +717,23 @@ function PostRender(Canvas C)
             CombatLight(PC,FX);
         // Skybox actors use a separate camera and a different world origin.
         // Submitting them here can also put a false blocker in the level.
-        // Pickups have their own compact replay below.
-        if (FX.bHidden || FX.bDeleteMe || FX.DrawType == DT_None || FX.bOnlyOwnerSee || Pickup(FX)!=None ||
-            SkyZoneInfo(FX.Region.Zone) != None)
+        // Preserve the dynamic actor order, including hidden slots. Avoid a
+        // second pass over every actor when replaying pickups below.
+        Item=Pickup(FX);
+        if (Item!=None)
+        {
+            if (N>=LiveItems.Length) LiveItems.Length=N+1;
+            LiveItems[N++]=Item;
             continue;
+        }
+        if (FX.bHidden || FX.bDeleteMe || FX.DrawType == DT_None || FX.bOnlyOwnerSee)
+            continue;
+        if (SkyZoneInfo(FX.Region.Zone) != None)
+        {
+            if (UpdateSky && FX.StaticMesh!=None && FX.DrawType==DT_StaticMesh)
+                PC.ConsoleCommand("VULKANMENU SKY" @ FX.Name @ FX.Location @ FX.Rotation);
+            continue;
+        }
         // A statically batched door can fault in v3374's RenderStaticMesh
         // when Canvas.DrawActor requests a second dynamic draw. Its mesh
         // comes from the level. Submit only the current rigid transform.
@@ -723,6 +779,13 @@ function PostRender(Canvas C)
                 }
                 // Keep the scope exclusion for pawns using default mesh skins.
                 if (SkinList=="" && P==PC.Pawn) SkinList=" None";
+                // Preserve the skin list for older drivers. A trailing actor
+                // name disambiguates two nearby players in matching uniforms.
+                SkinPath=string(P.Name);
+                if (SkinList!="" && Len(SkinList)+Len(SkinPath)+2<=960 &&
+                    InStr(SkinPath,"|")<0 && InStr(SkinPath," ")<0 &&
+                    InStr(SkinPath,Chr(10))<0 && InStr(SkinPath,Chr(13))<0)
+                    SkinList=SkinList $ " @" $ SkinPath;
                 if (SkinList!="")
                     PC.ConsoleCommand("VULKANMENU PLAYER " $ int(P==PC.Pawn) $ SkinList);
                 C.DrawActor(P, false, false);
@@ -776,8 +839,10 @@ function PostRender(Canvas C)
         SubmitRack(C,PC,Racks[R],R,I);
         ++I;
     }
-    foreach PC.DynamicActors(class'Pickup', Item)
+    for (J=0; J<N; ++J)
     {
+        Item=LiveItems[J];
+        LiveItems[J]=None;
         SubmitPickup(C,PC,Item,I,Item);
         ++I;
     }

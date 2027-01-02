@@ -78,7 +78,17 @@ The shader interpolates skin UVs and vertex lighting. The level and ordinary liv
 
 The menu identifies each pawn's current skin paths between `VULKANMENU PLAYER` and `VULKANMENU ENDPLAYER`. The bridge matches the full material path and the active bitmap cache ID, then reads the largest available source mip up to 512 × 512 for that revision. This also covers a texture already precached at a lower resolution. Attached weapons keep the ordinary budget. The driver appends player tiles without moving previous texels, up to 4,194,304 extra texels within the 128 MiB material buffer limit. Two full tiles are reserved for the local player. Unavailable source data or a full budget falls back to the ordinary skin.
 
-The driver supports eight panel rectangles and up to 2,048 static lights plus 64 runtime lights. Their spatial masks grow with the number of sources. Steady `LE_Cylinder` lights are imported with the level. Their radial and height falloffs are evaluated separately. For instance, all three cylinders in DM-DE-Ironic stay available when UE2 stops submitting the lit objects as the camera moves.
+The driver supports 16 panel rectangles and up to 2,048 static lights plus 64 runtime lights. A 32 × 18 grid restricts primary mirror tests to panels whose projected bounds touch each tile. A panel straddling the eye gets a conservative full-screen mask. Secondary reflections can still hit panels outside the camera view.
+
+Light masks grow with the number of sources. Steady `LE_Cylinder` lights are imported with the level. Their radial and height falloffs are evaluated separately. For instance, all three cylinders in DM-DE-Ironic stay available when UE2 stops submitting the lit objects as the camera moves.
+
+With RTGI, recognized wood, tile and metal bitmaps get distinct highlight widths and tints using each direct light's existing visibility test. Glazing retains its authored transparency with a subtle green edge at grazing angles. The optional volumetric pass projects up to 32 spotlights onto the grid. It integrates eight samples along the visible portion of a cone and tests visibility at their weighted centre. The two-ray per-pixel limit and this single visibility sample can simplify complex shadows in the beam.
+
+Maps with one supported sky zone use a cubemap with 128 × 128 texels per face. Rays that miss solid geometry sample it by direction. The bridge compares the sky and world views to follow sky camera rotation, retaining the last known orientation between sky draws. Missing texels and unsupported skies retain the neutral fallback.
+
+The sky has a fixed background and a separate set of moving meshes, including Paydor’s globe and star field. `MirrorPoses` reports their locations and rotations during the existing actor walk, even outside the camera view. The renderer requests poses at most every third frame and at most 20 times per second. A worker composites changed poses with the background using a depth buffer. The render thread keeps the previous cube until the new one is ready and uploads changed sky data independently of the level geometry. Profiling logs sampled `Sky update` hashes.
+
+The dynamic layer accepts up to 128 objects and 262,144 vertices from the map. It uses the original mesh, scale, texture samples and sky camera origin. Animated shader layers, particles, camera translation and multiple sky zones can differ from the main view.
 
 The curved `Dom-goose.Anim.screenAB1` displays in DM-Asbestos retain the animated image and fixed MonitorFade mask. With reflections enabled, the ray hit replaces the cubemap. Before masking, its weight rises from 64% head-on to 96% at grazing angles. The blue-white arc lights follow live `EpicParticles.Beams.HotBolt01aw` submissions. A visibility ray tests the path between the lit surface and the arc to prevent light leaking through a solid wall.
 
@@ -98,7 +108,7 @@ On CTF-Paydor-Alpha-2 the recessed entrance beside the Minigun receives one reta
 
 A reflection ray can composite up to six textured particle hits in front of the nearest solid hit. The first-person weapon overlay and effects only drawn in view space have no world position. In the main view, projectors and supported additive draws are composited after the reflection pass using the original depth test. This keeps impact decals attached to the physical panel. Decals on distant objects do not appear in the reflected scene.
 
-For DLSS the driver projects the virtual hit into the current and previous views when the motion-vector attachment supports storage writes. This accounts for camera movement. Independently moving objects in the reflection can still leave trails.
+For DLSS the driver projects the virtual hit into the current and previous views when the motion-vector attachment supports storage writes. At a first reflected hit on a matched opaque pose it also reconstructs the previous triangle point from barycentrics. The menu can append the pawn name to the skin list to separate similar players. Matching rejects ambiguous assignments, UV or vertex-count changes, large jumps and cuts. Unsupported poses, secondary bounces and transparent layers can still leave trails.
 
 ## Verification
 
@@ -106,10 +116,13 @@ Run the following from the project root in an x64 Visual Studio developer shell 
 
 ```bat
 call Packaging\native.cmd
+cl /nologo /std:c++17 /EHsc /O2 /DNOMINMAX RayTracing\receivers_test.cpp /Fo:build\Native\receivers.obj /Fe:build\Native\receivers.exe
+build\Native\receivers.exe
 pushd build\Native
 probe.exe World
 probe.exe Distance
 probe.exe Mirror
+probe.exe Sky
 popd
 cl /nologo /std:c++20 /EHsc /O2 /DNOMINMAX Native\Bridge\StreamTests\bsp.cpp /Fo:build\Native\bsp.obj /Fe:build\Native\bsp.exe
 build\Native\bsp.exe Benchmark\Map\DM-VulkanLab.ut2
@@ -122,6 +135,8 @@ if not exist build\PackageTests mkdir build\PackageTests
 cl /nologo /std:c++20 /EHsc /O2 /DNOMINMAX /DUTVK_MAP_PACKAGES Native\Bridge\StreamTests\bsp.cpp Native\Bridge\WinUtil.cpp user32.lib /Fo:build\PackageTests\ /Fe:build\PackageTests\mapped.exe
 build\PackageTests\mapped.exe Benchmark\Map\DM-VulkanLab.ut2
 ```
+
+`probe.exe Sky` checks a reflected pixel after a live cubemap update with unchanged level geometry, a camera rotation and a map change to a level without sky data.
 
 `probe.exe Mirror` gives the rasterizer a blank panel and supplies a coloured chart and moving blocker exclusively through the ray scene. It checks full-image equality when a textured blocker becomes resident and when a moving blocker or particle disappears. The test also changes live UVs, grows the skin atlas and toggles reflection settings. A second panel reveals a hidden blue card only when two bounces are enabled. To check the actual map on an inactive desktop, run the following in PowerShell with UT2004 closed. Add `-WithDLSS` to test DLAA and `-MirrorLighting` to enable RTGI and RTAO.
 

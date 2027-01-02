@@ -3,6 +3,10 @@
 #include <vulkan/vulkan.h>
 #include <windows.h>
 #include "Renderer.h"
+#include <ffx_api/vk/ffx_api_vk.h>
+#include <ffx_api/ffx_upscale.h>
+#include <ffx_api/ffx_framegeneration.h>
+#include <xess/xess_vk.h>
 #include "Menu/MenuProtocol.h"
 #include <direct.h>
 #include <nvsdk_ngx_helpers.h>
@@ -28,6 +32,7 @@
 #include <utility>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace utvk {
 std::mutex logLock;
@@ -69,6 +74,7 @@ struct Pass {
     uint32_t frame{};
 };
 #define DEVICE_PROCS(F) \
+ F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdWriteTimestamp) F(GetQueryPoolResults) \
  F(CmdSetDepthBias) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(FreeDescriptorSets) F(CmdClearAttachments) \
  F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR) \
  F(CreatePipelineCache) F(DestroyPipelineCache) F(CreateGraphicsPipelines) F(CmdBindIndexBuffer) F(CmdBindVertexBuffers) F(CmdSetScissor) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) \
@@ -105,7 +111,13 @@ struct Effect {
     VkDescriptorPool pool{};
     VkDescriptorSet set{};
 };
+struct LightingPipelines {
+    VkPipeline light{},trace{};
+};
+#include "FrameTimes.inl"
 struct Device {
+    FrameTimes times;
+    void stamp(VkCommandBuffer cmd,FrameTimes::Phase phase){times.mark(*this,cmd,phase);}
     VkInstance instance{};
     PFN_vkGetInstanceProcAddr gi{};
     VkPhysicalDevice gpu{};
@@ -126,10 +138,13 @@ struct Device {
     std::vector<Effect> effects;
 };
 #include "../build/lighting.h"
+#include "../build/display.h"
+#include "../build/scrgb.h"
 #include "../build/rays.h"
 #include "../build/raysMotion.h"
 #include "../RayTracing/query.inl"
 #include "../Core/effects.inl"
+#include "../Upscaling/providers.inl"
 #include "../DLSS/resolve.inl"
 #include "../DLSS/generation.inl"
 #include "../build/worldvert.h"
@@ -235,7 +250,7 @@ struct Renderer::Impl {
     VkCommandBuffer commands[maxPresents]{};
     VkFence fences[maxPresents]{};
     // pipelineKey packs the blend into four bits and six boolean flags.
-    std::array<VkPipeline,1u<<10> pipelines{};
+    std::array<VkPipeline,1u<<11> pipelines{};
     VkDescriptorSetLayout textures{};
     VkDescriptorPool descriptors{};
     VkDescriptorSet set{};
@@ -247,8 +262,8 @@ struct Renderer::Impl {
     VkDescriptorSetLayout rayLayout{};
     VkDescriptorSet raySet{};
     Buffer vertex,layerVertices,indices,staging;
-    // One instance per draw. Preserve the 128-byte matrix push constants
-    // even on devices that expose only Vulkan's guaranteed minimum.
+    // Each draw gets a compact style. Only runs using the instanced shader
+    // need the two additional transforms, stored after the regular styles.
     struct Style {uint32_t layers,surface,material;};
     struct CoverStyle {
         Style style;
@@ -256,30 +271,28 @@ struct Renderer::Impl {
         float alpha;
         Transform current,previous;
     };
-    VkDeviceSize styleStride{},overlayStride{};
-    std::vector<CoverStyle> coverData;
+    struct StyleLayout {
+        std::vector<InstanceRun> runs;
+        VkDeviceSize matrixOffset{};
+    } sceneLayout,overlayLayout;
     unsigned coverSubmitted{},coverCalls{};
+    unsigned rigidSubmitted{},rigidCalls{};
     Buffer styles,overlayStyles;
-    std::vector<Style> styleData;
     const Draw* styleOrigin{};
-    VkDeviceSize uploadStyles(Buffer& buffer,const Draw* draws,uint32_t count,uint32_t marks=0){
-        // The instance index is the original draw number. A dynamic stride
-        // keeps the compact stream for scenes without terrain decorations.
-        const bool cover=std::any_of(draws,draws+count,[](const Draw& b){return b.coverInstance;});
-        if(cover)coverData.resize(count);else styleData.resize(count);
+    void uploadStyles(Buffer& buffer,StyleLayout& stream,const Draw* draws,uint32_t count,uint32_t marks=0){
+        const auto instances=planInstances(draws,count,stream.runs);
+        stream.matrixOffset=sizeof(Style)*count;
+        buffer.ensure(d,stream.matrixOffset+sizeof(CoverStyle)*instances,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        auto* dst=static_cast<uint8_t*>(buffer.mapped);
         for(uint32_t i=0;i<count;++i){
             const auto& b=draws[i];
-            Style item{b.layers,i<marks?b.surface&Draw::GreenDecal:b.surface,drawMaterial(b)|(uint32_t(b.ammo)<<2)};
-            if(!cover)styleData[i]=item;
-            else if(b.coverInstance)coverData[i]={item,b.coverColor,b.coverAlpha,b.current,b.previous};
-            else coverData[i].style=item;
+            Style item{b.layers,i<marks?b.surface&Draw::GreenDecal:b.surface,
+                       drawMaterial(b)|(uint32_t(b.ammo)<<2)|(uint32_t(b.finish)<<8)};
+            if(instances&&stream.runs[i].count){
+                CoverStyle record{item,b.coverColor,b.coverAlpha,b.current,b.previous};
+                memcpy(dst+stream.matrixOffset+stream.runs[i].first*sizeof(record),&record,sizeof(record));
+            }else memcpy(dst+i*sizeof(item),&item,sizeof(item));
         }
-        if(cover){
-            buffer.write(d,coverData.data(),sizeof(CoverStyle)*count,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-            return sizeof(CoverStyle);
-        }
-        buffer.write(d,styleData.data(),sizeof(Style)*count,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        return sizeof(Style);
     }
     // One coherent arena for immutable, indexed draws. Offsets in the
     // same buffer let consecutive meshes share both Vulkan bindings.
@@ -368,9 +381,11 @@ struct Renderer::Impl {
             return m->verts.size()*sizeof(Vertex)+aligned(m->indices.size()*4);
         };
         size_t active=0,missing=0;
+        const RasterMesh* last=nullptr;
         for(uint32_t i=0;i<batches;++i){
             const auto* m=draws[i].mesh.get();
-            if(!m)continue;
+            if(!m||m==last)continue;
+            last=m;
             active+=bytes(m);
             if(known(m))continue;
             if(!m->indices.empty())require(*std::max_element(m->indices.begin(),m->indices.end())<m->verts.size(),"Index outside retained draw");
@@ -381,9 +396,12 @@ struct Renderer::Impl {
         // once on pressure, then fall back to a compact current frame.
         auto uploadMissing=[&](){
             auto* dst=static_cast<uint8_t*>(retained.mapped);
+            last=nullptr;
             for(uint32_t i=0;i<batches;++i){
                 const auto& m=draws[i].mesh;
-                if(!m||known(m.get()))continue;
+                if(!m||m.get()==last)continue;
+                last=m.get();
+                if(known(last))continue;
                 const auto n=bytes(m.get());
                 size_t start;
                 auto hole=gaps.lower_bound(n);
@@ -407,11 +425,26 @@ struct Renderer::Impl {
         if(retained.bytes){
             reclaimMeshes();
             if(uploadMissing())return;
-            if(profiling)log("Raster repack frame %u, active %zu KiB, new %zu KiB",presents,active>>10,missing>>10);
         }
+        // The cheap upper bound counts non-adjacent copies. A repack must
+        // never grow an arena or reject a frame solely due to repeated use.
+        if(active>(size_t(64)<<20)){
+            std::unordered_set<const RasterMesh*> unique;
+            active=0;
+            for(uint32_t i=0;i<batches;++i){
+                auto* m=draws[i].mesh.get();
+                if(m&&unique.insert(m).second)active+=bytes(m);
+            }
+        }
+        if(profiling&&retained.bytes)log("Raster repack frame %u, active %zu KiB, new %zu KiB",presents,active>>10,missing>>10);
         require(active<=size_t(INT32_MAX),"Retained mesh budget exceeded");
         ranges.clear();gaps.clear();cursor=0;
-        retained.ensure(d,std::max(active,size_t(64)<<20),
+        // The opening scene first submits only a few thousand retained
+        // vertices. Committing a full map arena there can stall the next
+        // GPU fence. Grow to the regular arena on the first larger upload.
+        const size_t initial=size_t(2)<<20;
+        const size_t budget=!retained.bytes&&active<=initial?initial:size_t(64)<<20;
+        retained.ensure(d,std::max(active,budget),
                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT,true);
         require(uploadMissing(),"Retained mesh allocation failed");
     }
@@ -421,21 +454,21 @@ struct Renderer::Impl {
     sr::State sr;
     sr::Generator fg;
     std::future<void> preparing;
-    std::future<unsigned> discovery;
     uint32_t presentFamily{};
     bool discover{},fgAvailable{},background{};
-    std::u16string pendingProfile;
     menu::Capabilities capsMenu{};
-    bool useDLSS{},uploaded{},frameValid{},reportedImpacts{};
+    bool useSR{},uploaded{},frameValid{},reportedImpacts{};
     uint32_t frames{},lit{};
     void clearPass(){
+        clearDisplay();
         fg.clear(d);
-        if(useDLSS)sr.clear(d);
+        if(useSR)sr.clear(d);
         for(auto& fx:d.effects)releaseEffect(d,fx);
         d.effects.clear();
         // Graphics layouts and pipelines have device lifetime. Render size
         // is per draw and the viewport and scissor are dynamic.
         // The mip bias follows the new internal resolution on APPLY.
+        rebuildTextureSets=true;
         for(auto& item:images){
             auto& t=item.second;
             t.set=nullptr;
@@ -459,13 +492,13 @@ struct Renderer::Impl {
         descriptors=nullptr;sampler=nullptr;set=nullptr;frameValid=false;reportedImpacts=false;
     }
     ~Impl(){
-        // A close or a resolution change can race the first few logo frames.
         // The worker borrows device handles and must finish before destruction.
         if(preparing.valid())preparing.wait();
-        if(discovery.valid())discovery.wait();
         if(d.id){
             stopWarmup();
             if(queue)d.QueueWaitIdle(queue);
+            if(d.times.pool)d.DestroyQueryPool(d.id,d.times.pool,nullptr);
+            graphPixels.release(d);
             pendingSubmissions=0;
             releaseSwapchain();
             if(pool)d.DestroyCommandPool(d.id,pool,nullptr);
@@ -490,6 +523,7 @@ struct Renderer::Impl {
         if(d.instance&&destroyInstance)destroyInstance(d.instance,nullptr);
         if(loader)FreeLibrary(loader);
     }
+#include "Display.inl"
 #include "Device.inl"
 #include "Textures.inl"
 #include "WorldPipeline.inl"
@@ -541,8 +575,13 @@ struct Renderer::Impl {
     // Called at a frame boundary on the render thread. A change retains the
     // Win32 swapchain and atlas. Never acknowledge a rejected feature.
     std::string control(std::u16string_view command,bool startup=false){
+        if(command.substr(0,15)==u"VULKANMENU LOOK")return lookCommand(command);
         auto request=menu::parse(command,capsMenu);
         if(request.action!=menu::Action::apply)return menu::reply(request,capsMenu,settings());
+        return applyRequest(request,startup);
+    }
+    std::string applyRequest(menu::Request request,bool startup){
+        if(!menu::supported(capsMenu,request.settings))return "VKM3 UNAVAILABLE";
         auto before=d.opt,desired=before;
         const auto next=request.settings;
         if(next==settings())return menu::reply(request,capsMenu,settings(),true);
@@ -563,9 +602,10 @@ struct Renderer::Impl {
         // A direct 2x <-> 4x change still uses the full rollback path below.
         auto fgOnly=settings();
         fgOnly.fg=next.fg;
-        if(useDLSS&&fgOnly==next&&(!before.generation||!desired.generation)){
+        if(useSR&&fgOnly==next&&(!before.generation||!desired.generation)){
             finishFrame();
             // A previous evaluation failure can leave a disabled NGX handle.
+            sourcesDisplay[1]={};
             fg.clear(d);
             d.opt.generation=desired.generation;
             if(desired.generation){
@@ -573,7 +613,7 @@ struct Renderer::Impl {
                     beginPart();
                     const bool created=fg.setup(d,cmd,sr);
                     submit();
-                    require(created,"NVIDIA Frame Generation initialization failed");
+                    require(created,"Frame Generation initialization failed");
                 }catch(const std::exception& e){
                     // This branch only enables FG from off. Leave the working
                     // SR profile intact. Never free an image after a failed wait.
@@ -616,6 +656,7 @@ struct Renderer::Impl {
     enum class BatchPass { world, mirrorBase, mirrorOverlay, hud, menu };
     std::vector<Draw> displayDraws;
 #include "ImpactTrace.inl"
+#include "FrameGraph.inl"
     bool isImpact(const Draw& b)const{
         // Both UE2 modulation and straight-alpha impact projectors use
         // pre-clipped triangles. Keep clears, depth and stencil writes in place.
@@ -669,15 +710,29 @@ struct Renderer::Impl {
         const VkDeviceSize multi[]={sizeof(Vertex),sizeof(LayerVertex)};
         d.CmdBindVertexBuffers2(cmd,0,2,defaults,zeroOffsets,nullptr,single);
         const bool overlay=hud&&impactCount;
-        const VkDeviceSize stride=overlay?overlayStride:styleStride;
-        const VkDeviceSize base=overlay?0:stride*(draws-styleOrigin);
+        const auto& stream=overlay?overlayLayout:sceneLayout;
+        const size_t origin=overlay?0:size_t(draws-styleOrigin);
+        const VkDeviceSize stride=sizeof(Style),base=stride*origin;
         const VkBuffer style=overlay?overlayStyles.id:styles.id;
         d.CmdBindVertexBuffers2(cmd,2,1,&style,&base,nullptr,&stride);
+        bool matrixStream=false;
         unsigned previousState=~0u;
         if(indices.id)d.CmdBindIndexBuffer(cmd,indices.id,0,VK_INDEX_TYPE_UINT32);
         static_assert(offsetof(Draw,first)==128);
         VkPipeline bound{};
         VkDescriptorSet boundSets[4]{};
+        // Scope each cache to one pass. Texture descriptors can change on
+        // upload, render-target resize or a settings change between frames.
+        uint64_t cachedIds[4]{};
+        VkDescriptorSet cachedSets[4]{set,set,set,set};
+        auto textureSet=[&](unsigned slot,uint64_t id){
+            if(!id||id==target)return set;
+            if(cachedIds[slot]!=id){
+                cachedIds[slot]=id;
+                cachedSets[slot]=getSet(id);
+            }
+            return cachedSets[slot];
+        };
         float bias=0;
         const Draw* stencil=nullptr;
         const Draw* transform=nullptr;
@@ -714,7 +769,14 @@ struct Renderer::Impl {
                 vp={x,y,w,h,0,1};
                 d.CmdSetViewport(cmd,0,1,&vp);
             }
-            auto pipeline=selectPipeline(draw,impacts);
+            const auto run=stream.runs.empty()?InstanceRun{}:stream.runs[origin+i];
+            if(matrixStream!=bool(run.count)){
+                matrixStream=run.count!=0;
+                const VkDeviceSize offset=matrixStream?stream.matrixOffset:base;
+                const VkDeviceSize step=matrixStream?sizeof(CoverStyle):stride;
+                d.CmdBindVertexBuffers2(cmd,2,1,&style,&offset,nullptr,&step);
+            }
+            auto pipeline=selectPipeline(draw,impacts,matrixStream&&!draw.coverInstance);
             if(pipeline!=bound){
                 bound=pipeline;
                 d.CmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,bound);
@@ -759,9 +821,8 @@ struct Renderer::Impl {
             }
             // All graphics pipelines in this pass use the same layout.
             // Keep unchanged descriptors bound, including the ray set at 4.
-            auto textureSet=[&](uint64_t id){return id&&id!=target?getSet(id):set;};
-            const VkDescriptorSet sets[]={textureSet(draw.texture),
-                impacts?impactDepth:textureSet(draw.lightmap),textureSet(draw.opacity),textureSet(draw.specular)};
+            const VkDescriptorSet sets[]={textureSet(0,draw.texture),
+                impacts?impactDepth:textureSet(1,draw.lightmap),textureSet(2,draw.opacity),textureSet(3,draw.specular)};
             uint32_t firstSet=0,endSet=uint32_t(std::size(sets));
             while(firstSet<endSet&&sets[firstSet]==boundSets[firstSet])++firstSet;
             if(firstSet<endSet){
@@ -812,15 +873,15 @@ struct Renderer::Impl {
                 const auto& r=ranges.at(draw.mesh.get());
                 const auto start=draw.terrainIndices?visibility.at(draw.terrainIndices.get()).first:
                                  fixedIndices?r.firstIndex:draw.firstIndex;
-                uint32_t instances=1;
+                const uint32_t instances=run.count?std::min(run.count,batches-i):1;
                 if(draw.coverInstance){
-                    // Preserve alpha order. Even skipped draws and clears
-                    // separate runs, as do target and pass boundaries.
-                    while(instances<batches-i && draw.joinsCover(draws[i+instances]))++instances;
                     coverSubmitted+=instances;
                     ++coverCalls;
+                }else if(run.count){
+                    rigidSubmitted+=instances;
+                    ++rigidCalls;
                 }
-                d.CmdDrawIndexed(cmd,draw.indexCount,instances,start,int32_t(r.first),i);
+                d.CmdDrawIndexed(cmd,draw.indexCount,instances,start,int32_t(r.first),run.count?run.first:i);
                 i+=instances-1;
                 continue;
             }
@@ -887,9 +948,18 @@ struct Renderer::Impl {
             cut|=generation!=swapchainBuilds;
         }
         finishFrame();
+        if(d.opt.autoExposure||hdrActive){
+            try{displaySetup(hdrActive);}
+            catch(const std::exception& e){
+                log("Display processing unavailable: %s",e.what());
+                d.opt.autoExposure=d.opt.hdr=false;
+                if(hdrActive){rebuild=true;return;}
+            }
+        }
+        sampleCpu(5);
         styleOrigin=draws;
-        styleStride=uploadStyles(styles,draws,batches);
-        coverSubmitted=coverCalls=0;
+        uploadStyles(styles,sceneLayout,draws,batches);
+        coverSubmitted=coverCalls=rigidSubmitted=rigidCalls=0;
         if(hasTerrain)prepareTerrain(draws,batches);
         if(hasMeshes)prepareMeshes(draws,batches);
         if(count)vertex.write(d,data,size_t(count)*sizeof(Vertex),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
@@ -901,7 +971,10 @@ struct Renderer::Impl {
             indices.write(d,ix,size_t(nIndices)*sizeof(uint32_t),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         }
         begin();
+        d.times.begin(d,cmd,profiling||d.opt.frameGraph);
+        sampleCpu(0);
         uploadPending(draws,batches);
+        d.stamp(cmd,FrameTimes::upload);
         raySet=nullptr;
         // Preserve producer/consumer order, including ping-pong passes.
         // A shadow's blur target must sample this frame's silhouette.
@@ -916,13 +989,15 @@ struct Renderer::Impl {
             record(t.surface,t.velocity,t.depth,{t.dim.width,t.dim.height,1},draws+first,i-first,id);
             transition(t.surface,render,sampled);
         }
+        d.stamp(cmd,FrameTimes::targets);
+        sampleCpu(1);
         auto split=batches;
         const bool heat=std::any_of(draws,draws+batches,[](const Draw& b){
             return (b.surface&Draw::HotSurface)&&!b.ui&&!b.target;
         });
         const bool mirrors=d.opt.reflections&&d.rtAlign&&!d.mirrorFailed&&scene&&rt::panelInView(*scene);
         const bool illuminate=d.opt.enabled()||mirrors||heat||(scene&&scene->pickupLights());
-        if(useDLSS||illuminate){
+        if(useSR||illuminate||d.opt.autoExposure||d.opt.hdr){
             // A settings screen can draw a Canvas panel, a 3D player or
             // weapon preview in a sub-viewport, then a drop-down on top.
             // Keep the entire sequence together at display resolution.
@@ -948,27 +1023,32 @@ struct Renderer::Impl {
             // Pure menus need neither temporal reconstruction nor synthetic
             // frames. Discard history before returning to the 3D camera.
             sr.history=fg.history=false;
-            auto& out=useDLSS?sr.output:color;
-            record(out,useDLSS?hudMotion:motion,useDLSS?hudDepth:z,
+            resetMeter=true;
+            auto& out=useSR?sr.output:color;
+            record(out,useSR?hudMotion:motion,useSR?hudDepth:z,
                    {d.width,d.height,1},draws,batches,0,BatchPass::menu);
             transition(out,render,transfer);
-            if(swap)present(out);else submit();
+            d.stamp(cmd,FrameTimes::hud);
+            sampleCpu(2);sampleCpu(3);sampleCpu(4);
+            if(swap)present(out,true);else submit();
             ++frames;frameValid=true;
             if(!lastPresented.empty())std::vector<uint32_t>().swap(lastPresented);
             return;
         }
-        if(useDLSS)sr.begin();
+        if(useSR)sr.begin();
         const bool env=d.opt.reflections&&d.rtAlign&&!d.mirrorFailed&&scene&&rayFrag&&
             std::any_of(draws,draws+batches,[](const Draw& b){return b.environment;});
         Pass p{{color.img,rgba,size,color.view},{z.img,depthFormat,size,z.view},render,depthRender,size.width,size.height,scene,sr.x,sr.y,mirrors||env,
-               d.motionStorage&&useDLSS?&motion:nullptr,heat,cut,frames};
+               d.motionStorage&&useSR?&motion:nullptr,heat,cut,frames};
         Effect* fx=(illuminate||env)?prepareEffect(d,cmd,p):nullptr;
+        if(fx)d.stamp(cmd,FrameTimes::acceleration);
+        sampleCpu(2);
         if(fx&&fx->scene&&scene&&(scene->worldToClip.column[3]!=0||scene->worldToClip.column[7]!=0||scene->worldToClip.column[11]!=0)&&rayFrag)raySet=fx->set;
         // Keep thin impact marks out of both temporal filters. Draw them
         // before the weapon and HUD on every displayed image. They never
         // write depth, motion or stencil, so one overlay pass suffices.
         displayDraws.clear();
-        if(useDLSS)std::copy_if(draws,draws+split,std::back_inserter(displayDraws),
+        if(useSR)std::copy_if(draws,draws+split,std::back_inserter(displayDraws),
                                  [this](const Draw& b){return isImpact(b);});
         const auto impacts=uint32_t(displayDraws.size());
         // Other projectors still need to cover ray-traced mirror surfaces.
@@ -977,22 +1057,27 @@ struct Renderer::Impl {
                 ((b.layers&Draw::Projector)||b.blend==4||b.blend==6||b.blend==9);
         });
         record(color,motion,z,size,draws,split,0,decals?BatchPass::mirrorBase:BatchPass::world,impacts);
+        d.stamp(cmd,FrameTimes::world);
+        sampleCpu(3);
         if(illuminate){
             if(fx&&applyEffect(d,cmd,p,*fx))++lit;
+            d.stamp(cmd,FrameTimes::lighting);
             if(decals)record(color,motion,z,size,draws,split,0,BatchPass::mirrorOverlay,impacts);
+            if(decals)d.stamp(cmd,FrameTimes::decals);
         }
-        if(useDLSS){
+        if(useSR){
             transition(color,render,sampled);transition(z,depthRender,sampled,depthStencil);
             transition(motion,render,sampled);transition(sr.output,discard,storage);
-            require(sr.evaluate(d,cmd,color,z,motion,cut),"NVIDIA DLSS evaluation");
+            require(sr.evaluate(d,cmd,color,z,motion,cut,scene),"Temporal reconstruction failed");
+            d.stamp(cmd,FrameTimes::dlss);
         }
-        auto& finalColor=useDLSS?sr.output:color;
-        auto finalLayout=useDLSS?storage:render;
+        auto& finalColor=useSR?sr.output:color;
+        auto finalLayout=useSR?storage:render;
         const Draw* overlays=draws+split;
         if(impacts){
             displayDraws.insert(displayDraws.end(),draws+split,draws+batches);
             overlays=displayDraws.data();
-            overlayStride=uploadStyles(overlayStyles,overlays,uint32_t(displayDraws.size()),impacts);
+            uploadStyles(overlayStyles,overlayLayout,overlays,uint32_t(displayDraws.size()),impacts);
             if(!reportedImpacts){
                 log("Native impact decals: %ux%u receiver depth, %ux%u colour",size.width,size.height,d.width,d.height);
                 reportedImpacts=true;
@@ -1006,7 +1091,10 @@ struct Renderer::Impl {
             }
             log("Impact frame %u submitted %u vertices %u native %u",frames,submitted,vertices,impacts);
         }
+        prepareGraph();
+        if(d.opt.autoExposure)meter(finalColor,finalLayout,cut);
         auto composite=[&](Surface& output,VkImageLayout from,float phase){
+            if(d.opt.autoExposure||hdrActive)grade(output,from);
             const size_t sample=impactTrace.samples.size();
             if(impactTrace.enabled){
                 for(unsigned i=0;i<impacts;++i)impactTrace.locate(overlays[i],data,ix,phase,d);
@@ -1018,14 +1106,16 @@ struct Renderer::Impl {
             }
             if(impacts||split<batches){
                 transition(output,from,render);
-                record(output,useDLSS?hudMotion:motion,useDLSS?hudDepth:z,{d.width,d.height,1},
+                record(output,useSR?hudMotion:motion,useSR?hudDepth:z,{d.width,d.height,1},
                        overlays,impacts+batches-split,0,BatchPass::hud,impacts,phase);
                 from=render;
             }
             transition(output,from,transfer);
+            if(d.opt.frameGraph)drawGraph(output);
+            d.stamp(cmd,FrameTimes::hud);
             if(sample!=impactTrace.samples.size())impactTrace.copy(d,cmd,output,sample,true);
         };
-        if(d.opt.generation&&fg.feature){
+        if(d.opt.generation&&(fg.feature||sr.other.generation)){
             if(!scene||scene->projection.column[11]==0){
                 fg.history=false;
             }else{
@@ -1035,16 +1125,18 @@ struct Renderer::Impl {
                 for(unsigned i=1;i<d.opt.generation;++i){
                     transition(fg.output,discard,storage);
                     if(!fg.evaluate(d,cmd,sr,*scene,z,motion,i,reset)){
-                        // Keep the real DLSS frame and report the disabled mode.
-                        log("Frame Generation disabled after NGX evaluation failure");
+                        // Keep the real resolved frame and report the disabled mode.
+                        log("Frame Generation disabled after evaluation failure");
                         d.opt.generation=0;fg.history=false;
                         break;
                     }
+                    d.stamp(cmd,FrameTimes::interpolation);
                     if(reset)continue;
                     composite(fg.output,storage,float(i)/d.opt.generation);
                     if(swap)present(fg.output);else submit({}, {}, true);
                     ++fg.generated;
                     beginPart();
+                    d.stamp(cmd,FrameTimes::start);
                     if(rebuild||lost){fg.history=false;break;}
                 }
             }
@@ -1055,6 +1147,7 @@ struct Renderer::Impl {
             impactTrace.depth(d,cmd,z,size,sr.x,sr.y);
             transition(z,transfer,sampled,depthStencil);
         }
+        sampleCpu(4);
         if(swap&&!lost&&!rebuild)present(finalColor);
         else submit();
         if(!impactTrace.samples.empty()){
@@ -1063,15 +1156,34 @@ struct Renderer::Impl {
         }
         if(profiling&&coverSubmitted&&frames%24==23)
             log("Cover frame %u: %u instances in %u indexed draws",frames+1,coverSubmitted,coverCalls);
+        if(profiling&&rigidSubmitted&&frames%24==23)
+            log("Rigid frame %u: %u instances in %u indexed draws",frames+1,rigidSubmitted,rigidCalls);
         ++frames;frameValid=true;
         if(!lastPresented.empty())std::vector<uint32_t>().swap(lastPresented);
     }
     // Record the swapchain waits separately. An inactive Windows desktop
     // can throttle FIFO presentation independently of shader execution.
     using Tick=std::chrono::steady_clock;
+    Tick::time_point cpuStamp{};
+    Tick::duration cpuPhase[5]{};
+    unsigned cpuFrames{};
+    void sampleCpu(unsigned i){
+        if(!profiling)return;
+        const auto now=Tick::now();
+        if(i<5)cpuPhase[i]+=now-cpuStamp;
+        cpuStamp=now;
+        if(i==4&&++cpuFrames==24){
+            auto ms=[&](unsigned j){return std::chrono::duration<double,std::milli>(cpuPhase[j]).count()/24.;};
+            log("Render CPU (24 frames) ms streams %.3f targets %.3f scene %.3f raster %.3f post %.3f",
+                ms(0),ms(1),ms(2),ms(3),ms(4));
+            cpuFrames=0;
+            std::fill_n(cpuPhase,5,Tick::duration{});
+        }
+    }
     const bool profiling=std::getenv("UTVK_PROFILE")!=nullptr;
     Tick::duration acquireTime{},presentTime{},fenceTime{};
-    void present(const Surface& source){
+    void present(Surface& source,bool menuOnly=false){
+        if(hdrActive)encodeHdr(source,menuOnly);
         uint32_t index{};
         auto start=profiling?Tick::now():Tick::time_point{};
         // A failed acquire must still submit recorded texture uploads and
@@ -1096,8 +1208,9 @@ struct Renderer::Impl {
         copy.srcSubresource=copy.dstSubresource={colorAspect,0,0,1};
         copy.srcOffsets[1]={int(d.width),int(d.height),1};
         copy.dstOffsets[1]={int(imageExtent.width),int(imageExtent.height),1};
-        d.CmdBlitImage(cmd,source.img,transfer,back.img,upload,1,&copy,VK_FILTER_NEAREST);
+        d.CmdBlitImage(cmd,hdrActive?extended.img:source.img,transfer,back.img,upload,1,&copy,VK_FILTER_NEAREST);
         transition(back,upload,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        d.stamp(cmd,FrameTimes::presentation);
         submit(available,ready.at(index));
         VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         info.waitSemaphoreCount=1;info.pWaitSemaphores=&ready[index];
@@ -1136,7 +1249,7 @@ struct Renderer::Impl {
         staging.ensure(d,expected*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         begin();
         VkBufferImageCopy copy{};copy.imageSubresource={colorAspect,0,0,1};copy.imageExtent={d.width,d.height,1};
-        d.CmdCopyImageToBuffer(cmd,generated?fg.output.img:useDLSS?sr.output.img:color.img,transfer,staging.id,1,&copy);
+        d.CmdCopyImageToBuffer(cmd,generated?fg.output.img:useSR?sr.output.img:color.img,transfer,staging.id,1,&copy);
         submit();
         memcpy(output,staging.mapped,expected*4);
     }
@@ -1168,6 +1281,7 @@ void Renderer::attach(Extent output,void* hwnd,const char* profile){
         impl=std::make_unique<Impl>();
         impl->prepare(window,false);
     }
+    impl->loadLook();
     impl->setupOutput(output,profile);
 }
 Renderer::Renderer(Extent output,Options settings,void* hwnd):impl(std::make_unique<Impl>()){
@@ -1176,7 +1290,6 @@ Renderer::Renderer(Extent output,Options settings,void* hwnd):impl(std::make_uni
     impl->setupOutput(output,nullptr);
 }
 Renderer::~Renderer()=default;
-void Renderer::pollStartup(){impl->pollStartup(false);}
 void Renderer::atlas(Extent size,const uint32_t* pixels){impl->load(size,pixels);}
 void Renderer::texture(uint64_t id,Extent e,const uint32_t* p,bool u,bool v){
     require(p&&valid(e),"Invalid texture");
@@ -1199,18 +1312,13 @@ Stats Renderer::stats()const{
     const auto& i=*impl;
     return {{i.size.width,i.size.height},{i.d.width,i.d.height},i.frames,i.sr.completed,i.lit,i.d.opt.rt(),
             i.presents,i.swapchainBuilds,i.d.opt.generation,i.fg.generated,
-            i.d.rtAlign&&!i.d.mirrorFailed,i.d.queryFrames,i.settings().reflections,!i.pendingProfile.empty(),i.d.opt.rtgi};
+            i.d.rtAlign&&!i.d.mirrorFailed,i.d.queryFrames,i.settings().reflections,i.d.opt.rtgi};
 }
 std::string Renderer::control(std::u16string_view command){
     if(command==u"VULKANMENU IMPACT"&&std::getenv("UTVK_IMPACT_TRACE")){
         impl->impactTrace.enabled=true;
         return std::to_string(impl->frames);
     }
-    // The current settings tab polls STATUS 3 even when another tab opens.
-    // Report the active settings immediately. Legacy tools and explicit
-    // writes need the final feature list, including any saved profile.
-    if(command==u"VULKANMENU STATUS 1"||command==u"VULKANMENU STATUS 2"||
-       command.substr(0,17)==u"VULKANMENU APPLY ")impl->pollStartup(true);
     return impl->control(command);
 }
 void Renderer::readback(uint32_t* pixels,uint32_t count){impl->read(pixels,count);}

@@ -141,6 +141,8 @@ bool panelInView(const RayScene& scene){
 // A single read-only storage buffer keeps the layout independent of the
 // number of UE2 materials. A fixed header precedes UV and RGBA8 arrays.
 Transform receiverFrame(Transform vp);
+#include "receivers.inl"
+#include "poses.inl"
 constexpr size_t panelCapacity=16; // Match PanelMaterials in reflections.glsl.
 struct MirrorData {
     struct Panel { float plane[4],lo[4],hi[4]; };
@@ -157,13 +159,18 @@ struct MirrorData {
     // Reflected hits need off-screen pickups too. Intersect three 1-D
     // bin masks instead of looping over 128 lights per reflected pixel.
     uint32_t pickupBins[3][64][4]{};
+    ReceiverTiles tiles{};
+    Transform skyRotation{};
 };
-static_assert(sizeof(MirrorData)==656+48*panelCapacity+sizeof(FireflyLights)+3*64*16&&sizeof(RayUV)==16&&sizeof(RayLight)==48);
+static_assert(sizeof(ReceiverTiles)==(32*18*2+32)*4&&panelCapacity<=32);
+static_assert(sizeof(MirrorData)==656+48*panelCapacity+sizeof(FireflyLights)+3*64*16+sizeof(ReceiverTiles)+sizeof(Transform)&&sizeof(RayUV)==16&&sizeof(RayLight)==48);
 // Fixed offsets keep the UV and skin payload valid when a runtime lamp
 // appears. Only the active lights and words in each tile are uploaded.
 constexpr size_t lightCapacity=RayMaterials::maxLights+64;
 constexpr size_t gridOffset=sizeof(MirrorData)+lightCapacity*sizeof(RayLight);
-constexpr size_t payloadOffset=gridOffset+32*32*(lightCapacity/32)*sizeof(uint32_t);
+constexpr size_t skyOffset=gridOffset+32*32*(lightCapacity/32)*sizeof(uint32_t);
+constexpr size_t skyPixels=6*RayMaterials::skyEdge*RayMaterials::skyEdge;
+constexpr size_t payloadOffset=skyOffset+skyPixels*sizeof(uint32_t);
 static_assert(payloadOffset<=(1u<<20)); // Budgeted by playerRoom in the bridge.
 static_assert(lightCapacity==2112); // PanelMaterials in reflections.glsl
 // Three one-dimensional masks form the conservative 3D light list at a
@@ -195,6 +202,7 @@ static void packLightBins(const std::vector<RayLight>& lights,const int32_t* ori
     }
 }
 struct Scene {
+    ReflectionPoses poses;
     std::vector<RayLight> lights;
     std::vector<uint32_t> bins;
     std::vector<std::weak_ptr<const std::vector<RayUV>>> levelSkins;
@@ -205,10 +213,13 @@ struct Scene {
     Buffer vertices,instance,scratch,surfaces;
     size_t materialBytes{};
     uint64_t uploadedSkins{};
+    uint64_t uploadedSky{};
     uint32_t uploadedTexels{};
     Transform lastView{};
     float jitterX{},jitterY{};
     uint32_t historyFrame{},nextFrame{};
+    uint64_t nextMirrorFrame{};
+    bool mirrorHistory=false;
     size_t staticCount{},capacity{},particleCapacity{};
     uint64_t revision{};
     uint64_t residentRevision{};
@@ -289,9 +300,10 @@ struct Scene {
         MirrorData header;
         header.bounces=std::clamp(d.opt.bounces,1u,4u);
         header.flags=(d.opt.reflections?1u:0u)|(d.opt.rtgi?2u:0u)|(pass.velocity?4u:0u)|(pass.heat?8u:0u);
+        if(d.opt.bloom)header.flags|=128u;
         if(scene){
             header.current=header.previous=scene->worldToClip;
-            if(!dirty)header.previous=lastView;
+            if(mirrorHistory)header.previous=lastView;
             header.previousJitter[0]=jitterX;
             header.previousJitter[1]=jitterY;
             header.origin[3]=historyFrame;
@@ -354,9 +366,15 @@ struct Scene {
                 header.origin[axis]=int32_t(std::floor(eye/128.f))-160;
             }
             packLightBins(lights,header.origin,bins);
+            if(d.opt.volumetrics&&d.opt.rtgi&&header.tiles.shafts(header.current,lights))header.flags|=16u;
+            if(d.opt.reflections&&m->sky.size()==skyPixels){
+                header.flags|=32u;
+                header.skyRotation=m->skyRotation;
+            }
             for(unsigned k=0;k<header.count;++k){
                 auto& panel=header.panels[k];
                 const auto& src=m->mirrors[k];
+                header.tiles.panel(k,header.current,src);
                 memcpy(panel.plane,src.normal,sizeof(src.normal));
                 panel.plane[3]=src.d;
                 memcpy(panel.lo,src.lo,sizeof(src.lo));
@@ -365,6 +383,10 @@ struct Scene {
             }
         }
         auto* dst=static_cast<char*>(surfaces.mapped);
+        if(m&&(dirty||materialDirty||uploadedSky!=m->skyRevision)&&m->sky.size()==skyPixels){
+            memcpy(dst+skyOffset,m->sky.data(),skyPixels*sizeof(uint32_t));
+            uploadedSky=m->skyRevision;
+        }
         memcpy(dst,&header,sizeof(header));
         if(header.lightCount){
             memcpy(dst+sizeof(header),lights.data(),lights.size()*sizeof(RayLight));
@@ -417,8 +439,15 @@ struct Scene {
                     memcpy(payload+prefix*sizeof(RayUV),scene->residentUV.data()+prefix,
                            sizeof(RayUV)*(scene->residentUV.size()-prefix));
             }
-            if(!scene->liveUV.empty())memcpy(payload+sizeof(RayUV)*scene->residentUV.size(),
-                scene->liveUV.data(),sizeof(RayUV)*scene->liveUV.size());
+            auto* liveUV=payload+sizeof(RayUV)*scene->residentUV.size();
+            if(!scene->liveUV.empty())memcpy(liveUV,scene->liveUV.data(),sizeof(RayUV)*scene->liveUV.size());
+            if(!mirrorHistory)poses.clear();
+            if(header.count&&pass.velocity){
+                if(poses.write(*scene,liveUV)){
+                    header.flags|=64u;
+                    memcpy(dst+offsetof(MirrorData,flags),&header.flags,sizeof(header.flags));
+                }
+            }else poses.clear();
             if(header.effectFirst)memcpy(payload+sizeof(RayUV)*header.liveCoords,
                 scene->effectUV.data(),scene->effectUV.size()*sizeof(RayUV));
         }
@@ -489,6 +518,9 @@ struct Scene {
             memcpy(instance.mapped,objects,sizeof(objects));
         }
         // Never reproject across a camera cut, a menu, or a new level.
+        // A reflections-only profile does not run the GI history pass.
+        mirrorHistory=!dirty&&!pass.cut&&scene&&pass.frame==nextMirrorFrame;
+        nextMirrorFrame=scene?uint64_t(pass.frame)+1:0;
         if(dirty||pass.cut||pass.frame!=nextFrame||!scene)historyFrame=0;
         const bool health=scene&&scene->pickupLights();
         if((dirty||m||health||hadHealth||d.opt.rt())&&!uploadMaterials(d,m,scene,pass))return false;

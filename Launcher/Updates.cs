@@ -213,7 +213,7 @@ namespace Hamm {
                 }
                 string old=installed=="LEGACY"?"Unversioned":("v"+installed);
                 if(MessageBox.Show(parent,"Update the driver and its in-game menu from "+old+" to v"+release.Version+
-                    "?\n\nDownload from GitHub: "+Math.Ceiling(release.size/1048576d)+" MB.\nClose UT2004 and UnrealEd first. Your renderer selection, test map and NVIDIA runtime will stay unchanged.",
+                    "?\n\nDownload from GitHub: "+Math.Ceiling(release.size/1048576d)+" MB.\nClose UT2004 and UnrealEd first. Your renderer selection, test map and optional runtimes will stay unchanged.",
                     "Driver update",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
                 parent.Text="Downloading and verifying v"+release.Version+"…";
                 byte[] data;

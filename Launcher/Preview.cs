@@ -25,7 +25,7 @@ namespace Hamm {
             Application.SetCompatibleTextRenderingDefault(false);
             using(var main=new LaunchWindow(here)) {
                 main.PreviewState(false,GameBuild.Supported);
-                main.ClientSize=new Size(900,620);
+                main.ClientSize=new Size(900,692);
                 Capture(main,Path.Combine(here,"Installer.png"));
                 const string folder=@"F:\Steam\steamapps\common\Unreal Tournament 2004";
                 const string backup=folder+@"\System\VulkanDrv.dll.2027-01-01_131449_6d4490.bak";

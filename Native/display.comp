@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MPL-2.0
+#version 450
+// UE2 and NGX produce display-referred RGBA8. Meter exactly once per
+// simulation frame. HUD and interpolated frames cannot affect adaptation.
+layout(local_size_x=16,local_size_y=16) in;
+layout(binding=0,rgba8) uniform image2D inputImage;
+layout(binding=1,std430) buffer Exposure { float gain; };
+layout(push_constant) uniform Control { uint mode; float seconds; };
+#ifdef SCRGB
+layout(binding=2,rgba16f) uniform image2D extended;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(inputImage))))return;
+    vec3 rgb=imageLoad(inputImage,p).rgb;
+    if(mode==2u){
+        // Keep a reference to the real world before the UI is overlaid.
+        imageStore(extended,p,vec4(rgb,1.));
+        return;
+    }
+    vec3 linear=mix(rgb/12.92,pow((rgb+.055)/1.055,vec3(2.4)),greaterThan(rgb,vec3(.04045)));
+    float white=2.0; // 160 nits on the scRGB scale
+    if(mode==3u){
+        // Fade the scene boost under translucent overlays. Small changes
+        // such as a damage tint must not cut highlights off abruptly.
+        vec3 delta=abs(imageLoad(extended,p).rgb-rgb);
+        float scene=1.-smoothstep(.004,.08,max(delta.r,max(delta.g,delta.b)));
+        float peak=max(linear.r,max(linear.g,linear.b));
+        white+=3.*scene*smoothstep(.64,1.,peak);
+    }
+    imageStore(extended,p,vec4(linear*white,1.));
+}
+#else
+shared float values[256];
+void main(){
+    ivec2 dims=imageSize(inputImage);
+    if(mode==0u){
+        // A deterministic stratified 32x32 log meter. Limit dark sky,
+        // black bars and bright muzzle flashes before averaging.
+        uint i=gl_LocalInvocationIndex;
+        float sum=0.;
+        for(int j=0;j<4;++j){
+            vec2 uv=(vec2(gl_LocalInvocationID.xy)*2.+vec2(j&1,j>>1)+.5)/32.;
+            ivec2 q=ivec2((.1+.8*uv)*vec2(dims));
+            float y=dot(imageLoad(inputImage,q).rgb,vec3(.2126,.7152,.0722));
+            sum+=log2(clamp(y,.075,.82));
+        }
+        values[i]=sum;
+        barrier();
+        for(uint s=128u;s>0u;s>>=1u){
+            if(i<s)values[i]+=values[i+s];
+            barrier();
+        }
+        if(i==0u){
+            float target=clamp(.27/exp2(values[0]/1024.),.88,1.24);
+            float speed=target<gain?2.45:1.55;
+            gain=mix(gain,target,1.-exp(-speed*clamp(seconds,0.,.1)));
+        }
+        return;
+    }
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,dims)))return;
+    vec4 raw=imageLoad(inputImage,p);
+    float peak=max(raw.r,max(raw.g,raw.b));
+    // Preserve hue and roll off the correction near white.
+    raw.rgb*=gain/(1.+(gain-1.)*peak);
+    imageStore(inputImage,p,raw);
+}
+#endif

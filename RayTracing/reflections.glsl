@@ -25,8 +25,11 @@ layout(std430,set=RAY_SET,binding=5) readonly buffer PanelMaterials {
     vec4 ammoFaces[256];
     vec4 pickupUp;
     uvec4 pickupBins[192];
+    uint mirrorTiles[576],beamTiles[576],beamIndex[32];
+    mat4 skyRotation;
     Light lights[2112];
     uint lightBins[67584]; // 1024 cells, at most 66 words per cell
+    uint skyCube[98304]; // Six 128x128 faces, +X -X +Y -Y +Z -Z.
     uint data[];
 };
 #include "../Lighting/fireflies.glsl"
@@ -61,7 +64,8 @@ vec3 toLaser(vec3 delta,vec3 grid){
     else local.y=line.y;
     return delta+vec3(local,0.);
 }
-vec3 lighting(vec3 point,vec3 n,bool blendSuns){
+vec3 lighting(vec3 point,vec3 n,bool blendSuns,uint finish,vec3 viewDir,out vec3 highlight){
+    highlight=vec3(0.);
     vec4 rank=vec4(0.),power=vec4(0.);
     uvec4 source=uvec4(0u);
     vec2 otherSun=vec2(0.);
@@ -189,8 +193,23 @@ vec3 lighting(vec3 point,vec3 n,bool blendSuns){
             tint=mix(tint,vec3(.16,1.22,2.1),ring);
         }
         result+=tint*power[j]*(lamp.sphere.w==0.?3.7:3.85);
+        // Reuse visibility, incidence and cone attenuation. Curves are
+        // intentionally broad enough to remain stable on one-pixel trim.
+        // The rough wood lobe is low and wide. The glaze is much tighter.
+        if(finish!=0u){
+            vec3 h=viewDir+delta/dist;
+            float alignment=clamp(dot(n,h)*inversesqrt(max(1.e-6,dot(h,h))),0.,1.);
+            vec2 lobe=finish==1u?vec2(16.,.13):finish==2u?vec2(80.,.42):
+                      finish==3u?vec2(44.,.58):vec2(128.,.45);
+            float grazing=1.-clamp(dot(n,viewDir),0.,1.);
+            highlight+=tint*power[j]*pow(alignment,lobe.x)*lobe.y*(1.+2.*grazing*grazing);
+        }
     }
     return min(result,vec3(1.6));
+}
+vec3 lighting(vec3 point,vec3 n,bool blendSuns){
+    vec3 unused;
+    return lighting(point,n,blendSuns,0u,vec3(0.),unused);
 }
 vec4 textureAt(uint j,uint start,ivec2 size,vec3 w){
     vec2 uv=w.x*uvAt(j)+w.y*uvAt(j+4u)+w.z*uvAt(j+8u);
@@ -376,10 +395,43 @@ vec3 reflectedPickups(vec3 eye,vec3 albedo){
     }
     return min(sum,vec3(.85));
 }
+// Matched opaque poses store previous minus current world positions in
+// the duplicate per-triangle material fields of corners one and two.
+#ifdef MIRROR_MOTION
+vec3 unpackTravel(uint packed){
+    return vec3(bitfieldExtract(int(packed),0,10),bitfieldExtract(int(packed),10,10),
+                bitfieldExtract(int(packed),20,10))*.125;
+}
+vec3 previousHit(uint i,vec3 w){
+    if((rayFlags&64u)==0u||i<liveFirst||i-liveFirst+2u>=liveCoords)return vec3(0.);
+    uint j=4u*(uvCount+i-liveFirst)+texelCount+skinCount;
+    if(data[j+11u]!=0x4d565254u)return vec3(0.);
+    return w.x*unpackTravel(data[j+6u])+w.y*unpackTravel(data[j+7u])+w.z*unpackTravel(data[j+10u]);
+}
+#endif
+
+vec3 skyRadiance(vec3 dir){
+    if((rayFlags&32u)==0u)return vec3(.09,.12,.17);
+    dir=mat3(skyRotation)*dir;
+    vec3 strength=abs(dir);
+    uint axis=strength.x>=max(strength.y,strength.z)?0u:strength.y>=strength.z?1u:2u;
+    vec2 uv=axis==0u?dir.yz:axis==1u?dir.zx:dir.xy;
+    vec2 st=clamp(uv*(64./max(strength[axis],1.e-6))+63.5,vec2(0.),vec2(127.));
+    uvec2 lo=uvec2(st),hi=min(lo+1u,uvec2(127u));
+    uint offset=(2u*axis+(dir[axis]<0.?1u:0u))*16384u;
+    vec2 w=fract(st);
+    vec4 a=mix(unpackUnorm4x8(skyCube[offset+128u*lo.y+lo.x]),
+               unpackUnorm4x8(skyCube[offset+128u*lo.y+hi.x]),w.x);
+    vec4 b=mix(unpackUnorm4x8(skyCube[offset+128u*hi.y+lo.x]),
+               unpackUnorm4x8(skyCube[offset+128u*hi.y+hi.x]),w.x);
+    vec4 color=mix(a,b,w.y);
+    return color.rgb+vec3(.09,.12,.17)*(1.-color.a);
+}
 // Iterative specular path. Test the finite glass and water planes as well
 // as opaque triangles, since a translucent sheet may have no depth draw.
-vec3 traceSpecular(vec3 origin,vec3 dir,out float distanceHit,out bool hit,bool sight){
+vec3 traceSpecular(vec3 origin,vec3 dir,out float distanceHit,out bool hit,bool sight,out vec3 travel){
     vec3 result=vec3(0.),weight=vec3(1.);
+    travel=vec3(0.);
     hit=false;distanceHit=0.;
     for(uint bounce=0u;bounce<min(4u,bounceLimit);++bounce){
         float reach=131072.;
@@ -415,6 +467,9 @@ vec3 traceSpecular(vec3 origin,vec3 dir,out float distanceHit,out bool hit,bool 
             reach=t;surface=int(panel.lo.w);normal=panel.plane.xyz;
         }
         if(bounce==0u){distanceHit=reach;hit=level||live||surface>=0;}
+#ifdef MIRROR_MOTION
+        if(bounce==0u&&surface<0&&live)travel=previousHit(i,w);
+#endif
         if(effectFirst>0u){
             vec3 through;
             result+=weight*particleLayers(origin,dir,reach,through,skipOwner);
@@ -423,7 +478,11 @@ vec3 traceSpecular(vec3 origin,vec3 dir,out float distanceHit,out bool hit,bool 
         vec3 point=origin+dir*reach;
         bool gloss=false;
         uint weaponProfile=0u;
-        vec3 diffuse=vec3(.09,.12,.17);
+        if(surface<0&&!level&&!live){
+            result+=weight*skyRadiance(dir);
+            break;
+        }
+        vec3 diffuse=vec3(0.);
         if(surface<0&&(level||live)){
             diffuse=reflectedMaterial(i,w,dir,gloss,weaponProfile);
             if(pickupSources[0].w>0.){

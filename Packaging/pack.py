@@ -39,6 +39,11 @@ FILES = {
     'README.md': 'README.md',
     'Driver/VulkanDrv.dll': 'build/Native/VulkanDrv.dll',
     'Driver/VulkanMenu.u': 'Native/Menu/System/VulkanMenu.u',
+    'Scaling/amd_fidelityfx_vk.dll': 'external/FSR/PrebuiltSignedDLL/amd_fidelityfx_vk.dll',
+    'Scaling/libxess.dll': 'external/XeSS/bin/libxess.dll',
+    'Scaling/AMD-FSR-LICENSE.txt': 'external/FSR/LICENSE.txt',
+    'Scaling/Intel-XeSS-LICENSE.txt': 'external/XeSS/LICENSE.txt',
+    'Scaling/Intel-XeSS-Third-Party.txt': 'external/XeSS/third-party-programs.txt',
     'DLSS/nvngx_dlss.dll': 'external/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll',
     'DLSS/nvngx_dlssg.dll': 'external/DLSS/lib/Windows_x86_64/rel/nvngx_dlssg.dll',
     'DLSS/LICENSE.txt': 'external/DLSS/LICENSE.txt',
@@ -82,9 +87,13 @@ Launcher/build.ps1 Launcher/Controls.cs Launcher/Dialogs.cs Launcher/Activity.cs
 Launcher/Launcher.cs Launcher/Preview.cs Launcher/preview.ps1 Launcher/preview.py
 Launcher/LocalInstall.cs Launcher/Lease.cs Launcher/InstallIni.cs Launcher/InstallAuth.cs Launcher/GameBuild.cs
 Launcher/Settings.cs Launcher/test_startup.py Launcher/test_updates.ps1 Launcher/Updates.cs
+Upscaling/providers.inl Packaging/providers.ps1
 Core/effects.inl DLSS/extensions.inl DLSS/resolve.inl DLSS/generation.inl Lighting/lighting.comp Lighting/ammo.glsl Lighting/glow.glsl Lighting/fireflies.glsl
+Lighting/finishes.inl Lighting/shafts.glsl
 RayTracing/query.inl RayTracing/reflections.glsl RayTracing/rays.comp RayTracing/README.md
+RayTracing/poses.inl RayTracing/receivers.inl RayTracing/receivers_test.cpp RayTracing/sky.inl RayTracing/moving_sky.inl
 Native/Device.inl Native/Renderer.cpp Native/Renderer.h Native/Textures.inl
+Native/Display.inl Native/display.comp Native/DisplayTest.cpp Native/FrameGraph.inl Native/FrameTimes.inl
 Native/WorldPipeline.inl Native/PipelineWarmup.inl Native/world.frag Native/world.vert Native/probe.cpp Native/test_present.py
 Native/Bridge/Backend.cpp Native/Bridge/Decode.inl Native/Bridge/Geometry.inl Native/Bridge/Projector.inl Native/Bridge/FixtureLights.inl
 Native/Bridge/LevelBsp.inl Native/Bridge/LevelMeshes.inl Native/Bridge/LevelTerrain.inl
@@ -133,8 +142,8 @@ through the Vulkan backend. The upstream OpenGL renderer is not linked.
 
 The source archive includes the native renderer, menu, installer, benchmark,
 build scripts and tests. See LICENSE and THIRD-PARTY-NOTICES.md.
-The Windows tools, Vulkan headers, shader compiler, NVIDIA SDK and game
-are separate dependencies. The NVIDIA runtime has its own license in DLSS.
+The Windows tools, Vulkan headers, shader compiler, GPU SDKs and game
+are separate dependencies. Runtime licenses are in DLSS and Scaling.
 
 To rebuild from the extracted source directory with Windows PowerShell,
 Python 3.9+, Visual Studio C++ x64 with C++20 and the Windows SDK, run
@@ -275,7 +284,18 @@ def inputs():
             raise ValueError(f'Missing or empty build input: {rel}')
         data[dest] = src.read_bytes()
     # The installer reads this guide offline. Leave the gallery on GitHub.
+    data['README.md'] = re.sub(rb'(?s)<!-- showcase:start -->.*?<!-- showcase:end -->\r?\n', b'', data['README.md'])
     data['README.md'] = re.sub(rb'(?m)^!\[.*?\]\(docs/screenshots/[^)]+\)\r?\n', b'', data['README.md'])
+    providers = {
+        'amd_fidelityfx_vk.dll': 'a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78',
+        'libxess.dll': '251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7',
+        'AMD-FSR-LICENSE.txt': '82cf74fc23885107c7f69249ac3f1dac55898ff68320eb2c753984cae6b2d78a',
+        'Intel-XeSS-LICENSE.txt': '784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df',
+        'Intel-XeSS-Third-Party.txt': 'e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c',
+    }
+    for name, digest in providers.items():
+        if hashlib.sha256(data["Scaling/" + name]).hexdigest() != digest:
+            raise ValueError(f'Unexpected runtime file {name}')
     if hashlib.sha256(data["DLSS/nvngx_dlss.dll"]).hexdigest() != 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e':
         raise ValueError('DLSS runtime checksum mismatch')
     if hashlib.sha256(data["DLSS/nvngx_dlssg.dll"]).hexdigest() != '8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7':

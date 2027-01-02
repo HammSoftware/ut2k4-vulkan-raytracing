@@ -35,6 +35,13 @@ namespace Hamm {
             new Asset("Maps","DM-VulkanLab.ut2"),
             new Asset("System","DM-VulkanLab.ucl",optional:true,cache:true)
         };
+        static readonly Asset[] Scaling={
+            new Asset("System","amd_fidelityfx_vk.dll"),
+            new Asset("System","libxess.dll"),
+            new Asset("System","AMD-FSR-LICENSE.txt"),
+            new Asset("System","Intel-XeSS-LICENSE.txt"),
+            new Asset("System","Intel-XeSS-Third-Party.txt")
+        };
         static readonly Asset[] Dlss={
             new Asset("System","nvngx_dlss.dll"),
             new Asset("System","NVIDIA-DLSS-LICENSE.txt","LICENSE.txt",optional:true),
@@ -83,6 +90,7 @@ namespace Hamm {
             switch(component) {
                 case "Driver": assets=Driver; break;
                 case "Lab": assets=Lab; break;
+                case "Scaling": assets=Scaling; break;
                 case "DLSS": assets=Dlss; break;
                 default: throw new ArgumentException("Unknown installer component.");
             }
@@ -275,7 +283,8 @@ namespace Hamm {
             var source=Open(Path.Combine(package,component,a.Source),a.Optional);
             if(source==null)return null;
             string digest=source.Sha();
-            AssertAsset(source,digest,assets==Dlss);
+            if(assets==Scaling)AssertProvider(a.Name,digest);
+            else AssertAsset(source,digest,assets==Dlss);
             // Even a byte-identical unmanaged file belongs to the user. Move the
             // original aside and record only the newly staged file in the receipt.
             if(current!=null && canBackup) {

@@ -24,6 +24,15 @@ The archive includes the relevant original source files under
 `external/UrGLDrv` and the Vulkan adaptation under `Native/Bridge`.
 The original license is also included as `Driver/UrGLDrv-LICENSE.txt`.
 
+## AMD FidelityFX and Intel XeSS
+
+The optional Scaling folder contains the unmodified Vulkan runtime from the [AMD FidelityFX SDK 1.1.4](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v1.1.4) and the unmodified [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) runtime.
+
+- AMD FidelityFX is distributed under the MIT license. See AMD-FSR-LICENSE.txt in the distribution.
+- Intel XeSS is distributed under the Intel Simplified Software License. See Intel-XeSS-LICENSE.txt and Intel-XeSS-Third-Party.txt in the distribution.
+
+The installer copies the notices with the libraries. The source archive includes a checksum-pinned dependency fetcher.
+
 ## NVIDIA DLSS and NGX
 
 The renderer integrates NVIDIA DLSS Super Resolution, DLAA and Frame Generation through NVIDIA NGX.

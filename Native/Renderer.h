@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -16,6 +17,7 @@ struct Options {
     unsigned generation=0;
     bool reflections=true;
     unsigned bounces=2;
+    bool volumetrics{},autoExposure{},frameGraph{},hdr{};
     bool rt() const { return rtao||rtgi; }
     void fallback() { ao|=rtao;gi|=rtgi;rtao=rtgi=false; }
     bool enabled() const { return ao||gi||bloom||depth||rt(); }
@@ -34,8 +36,23 @@ struct Vertex {
 struct RasterMesh {
     const std::vector<Vertex> verts;
     const std::vector<uint32_t> indices;
+    // Computed once per retained local mesh, independent of visibility,
+    // level of detail, camera and the number of placements.
+    float low[3]{},high[3]{};
+    bool bounded=false;
     RasterMesh(const Vertex* v,size_t n,const uint32_t* ix,size_t count)
-        :verts(v,v+n),indices(ix,ix+count){}
+        :verts(v,v+n),indices(ix,ix+count){
+        if(!n||!count)return;
+        for(const auto& a:verts){
+            const float p[]={a.x,a.y,a.z};
+            for(unsigned k=0;k<3;++k){
+                if(!std::isfinite(p[k]))return;
+                if(&a==verts.data())low[k]=high[k]=p[k];
+                else {low[k]=std::min(low[k],p[k]);high[k]=std::max(high[k],p[k]);}
+            }
+        }
+        bounded=true;
+    }
 };
 // An immutable list only needs one bounds scan. Both the adapter and the
 // renderer check the maximum against the vertex domain of each draw.
@@ -98,12 +115,13 @@ struct FireflyLights {
     bool active() const {return bounds[0].w>0||pickupSources[0].w>0||lampSources[0].w>0;}
 };
 static_assert(sizeof(FireflyLights)==28688+32*FireflyLights::pickups);
-enum class WeaponFinish : uint8_t { None, Metal, Reduced, Glass, Shock, ShockGlass, LightningDisplay,
+enum class WeaponFinish : uint8_t { None, Metal, Reduced, Glass, Shock, ShockGlass, LightningDisplay, LightningSight,
                                     Satin, Redeemer, MineLayer, GrenadeLauncher, AVRiL, BioMetal, BioGlass, TransCore,
                                     SniperLens, ShockCell, LinkCell, RocketCell, FlakCell };
 // The unlit texture and UV inside this section decide which texels emit.
 // IDs shared with Lighting/ammo.glsl and the four spare RayUV width bits.
 enum class AmmoMask : uint8_t { None, Shock, Link, Rocket, Flak, Bio };
+enum class Finish : uint8_t { None, Wood, Tile, Metal, Glass };
 enum class Emission : uint8_t { None, Lamp, Plasma, Liquid, Particle, Beam, Splat,
                                Shield, Keg, Arc, Spiral, BioTank, Damage, BeamRed, BeamBlue, BeamGold, Lightning, Jet };
 // The GPU uses a boolean flame mask. Keep the CPU distinction between
@@ -130,6 +148,20 @@ struct RayMaterials {
     std::vector<uint32_t> texels;
     std::vector<RayUV> coords;
     std::vector<RayMirror> mirrors;
+    // The bridge updates the six faces independently of the level BLAS.
+    static constexpr unsigned skyEdge=128;
+    std::vector<uint32_t> sky;
+    uint64_t skyRevision=0;
+    float skyEye[3]{};
+    bool skyValid=false;
+    Transform skyRotation{{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+    struct SkySource {
+        virtual ~SkySource()=default;
+        virtual bool start(RayMaterials&)=0;
+        virtual void pose(const wchar_t* name,float x,float y,float z,int pitch,int yaw,int roll)=0;
+        virtual void commit()=0;
+    };
+    std::shared_ptr<SkySource> skySource;
     std::vector<RayLight> lights;
     std::vector<uint8_t> flameLights; // Indexed by static light.
     std::vector<uint32_t> weaponSpots; // Indices of generated downlights.
@@ -163,6 +195,10 @@ struct RayScene {
     static_assert(baseSkinLimit+playerSkinLimit <= (1u<<24));
     std::vector<uint32_t> skinTexels;
     std::vector<RayUV> liveUV;
+    // Expanded, non-persistent triangles. The renderer validates UV topology,
+    // section identity and proximity before using a preceding pose.
+    struct Pose {uint64_t texture,actor; uint32_t first,count;};
+    std::vector<Pose> poses;
     // Translucent effects are a separate mirror-only BLAS, sharing skinTexels.
     // RayUV.offset packs the atlas offset in bits 0..23, UE BlendMode in
     // bits 24..27, pickup shell in 28..29 and 2x lighting in bit 31.
@@ -204,6 +240,7 @@ struct Draw {
     // Geometry with an environment input or replaceable baked lighting.
     bool environment=false, relight=false, emissive=false, bakedShadow=false;
     AmmoMask ammo=AmmoMask::None;
+    Finish finish=Finish::None;
     unsigned layers=0;
     uint32_t firstLayer=0;
     uint64_t specular=0;
@@ -254,12 +291,12 @@ struct Draw {
     uint32_t coverColor=0;
     float coverAlpha=-1;
 
-    bool joinsCover(const Draw& b) const {
-        return coverInstance && b.coverInstance && mesh && mesh==b.mesh &&
+    bool sameInstanceState(const Draw& b) const {
+        return mesh && mesh==b.mesh && count==b.count &&
             !terrainIndices && !b.terrainIndices && indexCount && indexCount==b.indexCount &&
             !clearDepth && !clearColor && !clearStencil && !b.clearDepth && !b.clearColor && !b.clearStencil &&
             !ui && !b.ui && !target && !b.target && !staticProjector && !b.staticProjector &&
-            !layers && !b.layers && ammo==b.ammo && texture==b.texture && lightmap==b.lightmap &&
+            !layers && !b.layers && ammo==b.ammo && finish==b.finish && texture==b.texture && lightmap==b.lightmap &&
             opacity==b.opacity && specular==b.specular && surface==b.surface && !(fog!=b.fog) &&
             blend==b.blend && cull==b.cull && zWrite==b.zWrite && zTest==b.zTest && depthBias==b.depthBias &&
             environment==b.environment && relight==b.relight && bakedShadow==b.bakedShadow &&
@@ -267,7 +304,39 @@ struct Draw {
             compare==b.compare && failOp==b.failOp && zFailOp==b.zFailOp && passOp==b.passOp &&
             stencilRef==b.stencilRef && stencilMask==b.stencilMask && stencilWrite==b.stencilWrite;
     }
+    bool joinsCover(const Draw& b) const {
+        return coverInstance && b.coverInstance && sameInstanceState(b);
+    }
+    bool joinsRigid(const Draw& b) const {
+        // A shared vertex buffer can still have *different* visibility lists.
+        // Only a fully retained triangle list makes both bindings identical.
+        return !coverInstance && !b.coverInstance && opaqueCoverage && !blend && zTest && zWrite &&
+               !environment && ammo==AmmoMask::None && sameInstanceState(b) && !mesh->indices.empty();
+    }
 };
+// Logical draw numbers are still used by the normal style stream. The
+// larger matrix stream is dense and only covers actual instance runs.
+struct InstanceRun { uint32_t first,count; };
+inline uint32_t planInstances(const Draw* draws,uint32_t count,std::vector<InstanceRun>& runs){
+    runs.clear();
+    uint32_t packed=0;
+    for(uint32_t i=0;i<count;){
+        const auto& d=draws[i];
+        if(!d.mesh){++i;continue;}
+        uint32_t end=i+1;
+        if(d.coverInstance){
+            while(end<count&&d.joinsCover(draws[end]))++end;
+        }else{
+            while(end<count&&d.joinsRigid(draws[end]))++end;
+            if(end==i+1){++i;continue;}
+        }
+        if(runs.empty())runs.resize(count);
+        // A subpass can start or end inside a run. Retain the local offset
+        // of each logical draw so that each slice can be recorded on its own.
+        for(;i<end;++i)runs[i]={packed++,end-i};
+    }
+    return packed;
+}
 struct Extent { uint32_t width,height; };
 enum class BlockFormat { RGBA, BC1, BC2, BC3 };
 struct Stats {
@@ -279,10 +348,10 @@ struct Stats {
     bool supportsQueries{};
     uint32_t queryFrames{};
     bool reflections{};
-    bool waitingForProfile{};
     bool rtgi{};
 };
 class Renderer {
+    friend struct DisplayTest;
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
@@ -292,8 +361,6 @@ public:
     void attach(Extent output,void* hwnd,const char* startupProfile);
     // Optional HWND is owned by the caller. Recreate on resolution change.
     Renderer(Extent output,Options settings,void* hwnd=nullptr);
-    // Publish completed NGX discovery and restore a saved profile between frames.
-    void pollStartup();
     ~Renderer();
     // Upload the base texture atlas before the first frame.
     void atlas(Extent size,const uint32_t* rgba);

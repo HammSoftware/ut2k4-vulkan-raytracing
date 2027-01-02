@@ -4,7 +4,7 @@
     struct WarmJob {
         Draw draw{};
         unsigned material{};
-        bool canvas{},nativeMark{};
+        bool canvas{},nativeMark{},rigid{};
         uint64_t key{};
         std::atomic<bool> requested{};
         std::atomic<VkPipeline> ready{};
@@ -16,22 +16,17 @@
     double pipelineTime{},peakPipeline{};
     bool profilePipelines=std::getenv("UTVK_PROFILE")!=nullptr;
 
-    void startWarmup(bool deferred){
-        auto active=settings();
-        // The saved choices are only hints here. NGX validates the actual
-        // resolution and generation settings separately on discovery.
-        auto hints=capsMenu;
-        if(hints.vendor==menu::nvidiaVendor)hints.features|=menu::nvidiaFeatures;
-        auto preset=menu::parse(std::u16string_view(pendingProfile),hints);
-        if(preset.action==menu::Action::apply)active=preset.settings;
+    void startWarmup(){
+        const auto active=settings();
         auto add=[&](unsigned blend,unsigned mat,bool early=false,bool simple=false,
-                     bool canvas=false,bool nativeMark=false,bool cover=false){
+                     bool canvas=false,bool nativeMark=false,bool cover=false,bool rigid=false){
             Draw b{};
             b.blend=blend;b.opaqueCoverage=early;b.coverInstance=cover;
             if(!simple)b.layers=Draw::TextureAlpha;
             auto& w=warm[warmCount++];
             w.draw=b;w.material=mat;w.canvas=canvas;w.nativeMark=nativeMark;
-            w.key=pipelineKey(b,mat,canvas,nativeMark);
+            w.rigid=rigid;
+            w.key=pipelineKey(b,mat,canvas,nativeMark,rigid);
         };
         // Same programs for every level. Dynamic surface parameters and
         // depth/stencil state keep the list independent of UE2 materials.
@@ -40,39 +35,31 @@
         add(0,0);
         add(2,0);
         const bool rays=rayFrag&&(active.reflections||active.rtgi);
-        auto addProfilePipelines=[&](){
-            if(rays){
-                add(0,2,true,true);
-                add(0,1,true);
-                add(0,1);
-                add(2,1);
-            }
-            add(1,0,false,false,false,true);
-        };
-        // While NGX discovery is pending, the first level draws without
-        // a ray scene or native DLSS marks. Both workers need the raster
-        // blends for translucent, invisible and premultiplied passes first.
-        if(!deferred)addProfilePipelines();
-        add(4,0);
-        if(deferred)add(7,0);
-        for(unsigned b:{3u,1u,9u})add(b,0);
-        if(!deferred)add(7,0);
+        if(rays){
+            add(0,2,true,true);
+            add(0,1,true);
+            add(0,1);
+            add(2,1);
+        }
+        add(1,0,false,false,false,true);
+        for(unsigned b:{4u,3u,1u,9u,7u})add(b,0);
         add(6,0);
         add(5,0);
         add(6,0,false,false,true);
-        if(deferred)addProfilePipelines();
         if(rays){
             for(unsigned b:{1u,3u,4u,5u,6u,9u})add(b,1);
         }
         add(2,0,false,false,false,false,true);
         if(rays)add(2,2,false,false,false,false,true);
+        add(0,0,false,true,false,false,false,true);
+        if(rays)add(0,2,true,true,false,false,false,true);
         if(!warmCount)return;
         for(unsigned k=0;k<std::size(compilers);++k){
             try{
                 compilers[k]=std::async(std::launch::async,[this,k]{
                     for(unsigned i=k;i<warmCount&&!stopping;i+=std::size(compilers)){
                         auto& w=warm[i];
-                        if(!w.requested)w.ready=createGraphics(w.draw,w.material,w.canvas,w.nativeMark);
+                        if(!w.requested)w.ready=createGraphics(w.draw,w.material,w.canvas,w.nativeMark,w.rigid);
                     }
                 });
             }catch(const std::exception&){break;} // synchronous fallback remains available

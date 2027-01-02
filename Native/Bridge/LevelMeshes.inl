@@ -20,6 +20,7 @@ struct Placement {
     bool castsShadow=true, worldGeometry=true;
     bool staticLighting=false, dynamicLights=true;
     int mover=0;
+    int zone=0;
     Point location, pivot, scale{1,1,1};
     float yaw=0, pitch=0, roll=0;
     std::vector<int> skins;
@@ -60,6 +61,13 @@ inline Placement placement(const LevelPackage& map, const Entry& entry,bool lock
         else if(field=="bUseDynamicLights") a.dynamicLights=(type&128u)!=0;
         else if(field=="bWorldGeometry") a.worldGeometry=(type&128u)!=0;
         else if(field=="Location") a.location=point(data);
+        else if(field=="Region"){
+            try{
+                properties(map,data,[&](const std::string& name,unsigned,Reader r){
+                    if(name=="Zone")a.zone=r.compact();
+                });
+            }catch(const std::exception&){} // Region can be absent or stale.
+        }
         else if(field=="PrePivot") a.pivot=point(data);
         else if(field=="DrawScale") scale=data.f32();
         else if(field=="DrawScale3D") a.scale=point(data);
@@ -534,6 +542,8 @@ inline std::string qualified(const LevelPackage& p,int ref,std::string& package)
 }
 } // namespace utvk::level::meshes
 
+#include "../../RayTracing/sky.inl"
+
 namespace utvk::level {
 struct MoverMesh {
     std::string name;
@@ -547,12 +557,16 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
     // Batch by package and resource. Only one USX and one decoded mesh need
     // to reside in memory even in levels with thousands of identical props.
     using Instances=std::map<int,std::vector<meshes::Placement>>;
-    std::map<std::string,Instances> groups;
+    std::map<std::string,Instances> groups,skyGroups;
+    SkyProbe sky(map,surfaces&&colors.textured());
     for(std::size_t i=0;i<map.exports.size();++i) {
         try {
             const auto& kind=map.className(int(i+1));
             const bool locker=kind=="WeaponLocker";
-            if(!locker&&kind!="StaticMeshActor"&&(!movers||kind!="Mover"))continue;
+            const bool worldKind=locker||kind=="StaticMeshActor"||(movers&&kind=="Mover");
+            // Sky traffic can be an ordinary game-specific Actor with an
+            // authored mesh. Only inspect actors belonging to this level.
+            if(!worldKind&&(!sky.zone||map.exports[i].outer!=map.object(sky.zone).outer))continue;
             if(locker){
                 const int ref=map.exports[i].type;
                 if(ref>=0||map.className(ref)!="Class")continue;
@@ -561,6 +575,8 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
             }
             auto actor=meshes::placement(map,map.exports[i],locker);
             if(actor.hidden)continue;
+            const bool inSky=sky.zone&&actor.zone==sky.zone;
+            if(!worldKind&&!inSky)continue;
             if(locker){
                 // Zero denotes the implicit resource from the class defaults.
                 // Explicit replacements still use the ordinary pose path.
@@ -571,7 +587,10 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
                 continue;
             }
             if(map.className(actor.mesh)!="StaticMesh")continue;
-            if(kind=="Mover"){
+            if(inSky){
+                actor.worldGeometry=true;
+                if(kind!="StaticMeshActor")actor.mover=int(i+1);
+            }else if(kind=="Mover"){
                 if(!actor.staticLighting||actor.dynamicLights)continue;
                 // Bake only the asset's scale and pivot. The live actor
                 // supplies its location and rotation on every pose pass.
@@ -584,12 +603,15 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
                 meshes::qualified(map,actor.mesh,pack);
                 if(pack.empty()) continue;
             }
-            groups[pack][actor.mesh].push_back(std::move(actor));
+            if(inSky)skyGroups[pack][actor.mesh].push_back(std::move(actor));
+            else groups[pack][actor.mesh].push_back(std::move(actor));
         } catch(const std::exception&) {} // Unsupported actor, keep the rest of the level.
     }
     std::size_t splits=65536; // At most three extra triangles per split across the entire level.
     std::size_t moverBudget=131072;
     const int bathroom=surfaces?bathroomMesh(map):0;
+    std::unique_ptr<MaterialColors> skyColors;
+    std::shared_ptr<MovingSky> movingSky;
     auto process=[&](const LevelPackage& package,const Instances& instances,bool house=false) {
         std::map<std::string,int> index;
         if(&package!=&map) {
@@ -601,10 +623,27 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
             }
         }
         for(const auto& [ref,actors]:instances) {
-            if(maxVertices-out.size()<3) return;
+            if(!skyColors&&maxVertices-out.size()<3) return;
             try {
                 std::string ignored;
                 int id=ref>0?ref:index.at(ref?meshes::qualified(map,ref,ignored):"weaponlockerm");
+                if(skyColors){
+                    auto mesh=meshes::geometry(package,package.object(id),*skyColors,true);
+                    for(auto& actor:actors){
+                        std::vector<RayVertex> vertices;
+                        RayMaterials uv;
+                        size_t budget=0;
+                        auto local=actor;
+                        if(actor.mover){
+                            local.location={};
+                            local.pitch=local.yaw=local.roll=0;
+                        }
+                        meshes::append(map,local,mesh,vertices,131072,*skyColors,budget,nullptr,&uv);
+                        if(actor.mover) movingSky->add(map.objectName(actor.mover),actor,std::move(vertices),std::move(uv.coords));
+                        else sky.capture(vertices,uv.coords,skyColors->texels());
+                    }
+                    continue;
+                }
                 bool plaster=house&&package.objectName(id)=="HausInnenputzHof";
                 const bool textured=surfaces&&colors.textured()&&out.size()<MaterialColors::uvLimit;
                 auto mesh=meshes::geometry(package,package.object(id),colors,plaster||textured);
@@ -706,6 +745,24 @@ inline void appendStaticMeshes(const LevelPackage& map,std::vector<RayVertex>& o
     for(const auto& [name,instances]:groups) {
         if(maxVertices-out.size()<3||packages>=256) break;
         load(name,instances);
+    }
+    if(sky.zone){
+        // A separate atlas prevents a high-resolution star
+        // field from displacing walls, actors or pickups in the ray atlas.
+        if(!skyGroups.empty()){
+            movingSky=std::make_shared<MovingSky>();
+            skyColors=std::make_unique<MaterialColors>(map,true,true);
+            unsigned left=8;
+            for(auto& [name,instances]:skyGroups){
+                if(!left--||packages>=256)break;
+                load(name,instances);
+            }
+        }
+        sky.capture(out,surfaces->coords,colors.texels());
+        if(movingSky){
+            movingSky->setBackdrop(std::move(sky));
+            if(movingSky->init(*skyColors,*surfaces))surfaces->skySource=std::move(movingSky);
+        }else sky.finish(*surfaces);
     }
 }
 } // namespace utvk::level

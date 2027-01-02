@@ -315,6 +315,7 @@ class MaterialColors {
         Swatch* diffuse=nullptr;
     };
     bool worldTextures;
+    bool skyTextures=false;
     std::unordered_map<std::string,std::unordered_map<std::string,Swatch>> library;
     // Keep read-only package views only during import. A shader and the
     // raw texture it refers to share one decoded tile, loaded on first use.
@@ -674,9 +675,9 @@ class MaterialColors {
         }
     }
 public:
-    explicit MaterialColors(const LevelPackage& map,bool textured=false)
+    explicit MaterialColors(const LevelPackage& map,bool textured=false,bool sky=false)
         : textureDir(map.path.parent_path().parent_path()/"Textures"),localDir(map.path.parent_path()),
-          worldTextures(textured) {
+          worldTextures(textured),skyTextures(sky) {
         // Stock architecture packages can exceed 80 MiB. Budget the
         // mapped files separately from the fixed 16 MiB GPU texture pool.
         if(worldTextures)remainingBytes=512u<<20;
@@ -787,7 +788,7 @@ public:
                     const auto file=packages.find(label);
                     const auto& src=file!=packages.end()?file->second:p;
                     const bool detail=tiles.count(label+"."+path)||path=="flauschgrau"||path=="sanitaer";
-                    const int side=capture&&pixels.size()<(2u<<20)?1024:detail?256:
+                    const int side=skyTextures?512:capture&&pixels.size()<(2u<<20)?1024:detail?256:
                                    pixels.size()<(2u<<20)?128:pixels.size()<(3u<<20)?64:32;
                     const int bitmap=leaf.bitmap;
                     leaf.bitmap=0;

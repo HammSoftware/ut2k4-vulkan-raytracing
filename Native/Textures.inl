@@ -24,6 +24,7 @@
         VkFormat format=rgba;
         uint32_t levels=1;
         std::vector<uint32_t> pending;
+        size_t pendingSlot=SIZE_MAX;
         bool clampU{},clampV{},needed{};
         size_t uploadOffset(size_t at) const {
             // Vulkan requires a multiple of the destination block size.
@@ -36,8 +37,24 @@
         }
     };
     std::unordered_map<uint64_t,Texture> images;
+    // Rehashing images preserves references to its values. Erasing a texture
+    // always goes through forgetTexture, including a target/format change.
+    // Keep an O(1) removal slot for the common case of flushing a whole map.
+    std::vector<Texture*> dirtyTextures;
+    bool rebuildTextureSets=false;
+    void queueTexture(Texture& t){
+        if(t.pendingSlot!=SIZE_MAX)return;
+        dirtyTextures.push_back(&t);
+        t.pendingSlot=dirtyTextures.size()-1;
+    }
     void forgetTexture(Texture& t){
         if(t.surface.img||t.set)finishFrame();
+        if(t.pendingSlot!=SIZE_MAX){
+            auto* last=dirtyTextures.back();
+            dirtyTextures[t.pendingSlot]=last;
+            last->pendingSlot=t.pendingSlot;
+            dirtyTextures.pop_back();
+        }
         if(t.set)d.FreeDescriptorSets(d.id,descriptors,1,&t.set);
         if(t.sampler)d.DestroySampler(d.id,t.sampler,nullptr);
         for(auto& part:{&t.surface,&t.depth,&t.velocity}){
@@ -63,6 +80,7 @@
         if(t.target||(t.surface.img&&(dim.width!=t.dim.width||dim.height!=t.dim.height||
            t.format!=format||t.levels!=levels||t.clampU!=u||t.clampV!=v)))forgetTexture(t);
         t.dim=dim;t.format=format;t.levels=levels;t.clampU=u;t.clampV=v;t.pending=std::move(pixels);
+        queueTexture(t);
     }
     void newTarget(uint64_t id,Extent dim){
         require(id&&valid(dim),"Invalid render target");
@@ -71,6 +89,7 @@
         forgetTexture(t);
         t.dim=dim;t.clampU=t.clampV=t.target=true;
         t.pending.assign(size_t(dim.width)*dim.height,0xff000000);
+        queueTexture(t);
     }
     void prepareTexture(Texture& t){
         if(t.target&&!t.depth.img){
@@ -108,11 +127,16 @@
         }
     }
     void uploadPending(const Draw* draws,uint32_t batches){
+        if(rebuildTextureSets){
+            for(auto& entry:images)queueTexture(entry.second);
+            rebuildTextureSets=false;
+        }
+        if(dirtyTextures.empty())return;
         // A map can preload hundreds of materials before its first draw.
         // Prioritize visible and auxiliary inputs. Drain a few unused
         // precached textures each frame before a turn reveals them.
         size_t bytes=0;
-        for(const auto& entry:images)bytes=entry.second.uploadEnd(bytes);
+        for(const auto* t:dirtyTextures)bytes=t->uploadEnd(bytes);
         const bool selective=bytes>1024u*1024;
         if(selective){
             for(uint32_t n=0;n<batches;++n){
@@ -120,7 +144,7 @@
                 for(auto id:{b.target,b.texture,b.lightmap,b.opacity,b.specular}){
                     if(!id)continue;
                     auto it=images.find(id);
-                    if(it!=images.end())it->second.needed=true;
+                    if(it!=images.end()&&it->second.pendingSlot!=SIZE_MAX)it->second.needed=true;
                 }
             }
         }
@@ -130,13 +154,13 @@
         // spare budget and is uploaded on the first fast turn into view.
         constexpr size_t budget=1024u*1024;
         size_t visible=0;
-        if(selective)for(const auto& entry:images)
-            if(entry.second.needed)visible=entry.second.uploadEnd(visible);
+        if(selective)for(const auto* t:dirtyTextures)
+            if(t->needed)visible=t->uploadEnd(visible);
         size_t spare=visible<budget?budget-visible:0;
         unsigned extra=4;
         bytes=0;
-        for(auto& entry:images){
-            auto& t=entry.second;
+        for(auto* entry:dirtyTextures){
+            auto& t=*entry;
             if(selective&&!t.needed){
                 if(!extra||t.pending.empty()||t.target)continue;
                 const auto cost=t.pending.size()*sizeof(uint32_t);
@@ -153,13 +177,19 @@
             if(t.pending.empty())t.needed=false;
         }
         if(profiling&&!frames)log("Startup textures %zu of %zu KiB",bytes/1024,total/1024);
-        if(!bytes)return;
-        staging.ensure(d,(bytes+budget-1)&~(budget-1),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        if(bytes)staging.ensure(d,(bytes+budget-1)&~(budget-1),VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         auto* p=static_cast<unsigned char*>(staging.mapped);
-        size_t at=0;
-        for(auto& entry:images){
-            auto& t=entry.second;if(t.pending.empty()||(selective&&!t.needed))continue;
+        size_t at=0,kept=0;
+        for(auto* entry:dirtyTextures){
+            auto& t=*entry;
+            if(!t.set||(selective&&!t.needed&&!t.pending.empty())){
+                t.pendingSlot=kept;
+                dirtyTextures[kept++]=entry;
+                continue;
+            }
+            t.pendingSlot=SIZE_MAX;
             t.needed=false;
+            if(t.pending.empty())continue;
             at=t.uploadOffset(at);
             memcpy(p+at,t.pending.data(),t.pending.size()*sizeof(uint32_t));
             transition(t.surface,discard,upload);
@@ -177,6 +207,7 @@
             transition(t.surface,upload,sampled);
             std::vector<uint32_t>().swap(t.pending);
         }
+        dirtyTextures.resize(kept);
     }
     VkDescriptorSet getSet(uint64_t id){
         auto it=images.find(id);

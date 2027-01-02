@@ -46,6 +46,7 @@ bool arcVisible(vec2 ndc,float z,vec4 arc){
 }
 #define ARC_VISIBILITY_QUERY
 bool hasHeat(){return (rayFlags&8u)!=0u;}
+bool hasBloom(){return (rayFlags&128u)!=0u;}
 #include "../Lighting/glow.glsl"
 // Small deterministic cosine-weighted hemisphere, shared by AO and one bounce.
 vec3 receiver(ivec2 p,float z,out float clipW) {
@@ -60,7 +61,7 @@ vec3 receiver(ivec2 p) {
     float clipW;
     return receiver(p,texelFetch(depth,p,0).x,clipW);
 }
-vec3 derivative(ivec2 p,float z,ivec2 step,vec3 c) {
+vec3 derivative(ivec2 p,float z,ivec2 step,vec3 c,int span) {
     ivec2 pa=crop(p+step),pb=crop(p-step);
     float za=texelFetch(depth,pa,0).x,zb=texelFetch(depth,pb,0).x;
     float wa,wb;
@@ -70,6 +71,25 @@ vec3 derivative(ivec2 p,float z,ivec2 step,vec3 c) {
     // larger than two D32 steps, away from silhouettes and screen borders.
     const float tolerance=1.1920929e-7;
     float sa=za-z,sb=z-zb,limit=(1.-z)/32.;
+    // Through a zoom lens the depth of many adjacent pixels can round
+    // to the same D32 value. A single-pixel chord then faces the camera
+    // and AO rays hit the receiving wall. Fit a longer chord only along
+    // a continuous plane. Test both sides separately at silhouettes.
+    if(span>1){
+        ivec2 offset=step*span;
+        ivec2 qa=crop(p+offset),qb=crop(p-offset);
+        float fa=texelFetch(depth,qa,0).x,fb=texelFetch(depth,qb,0).x;
+        float ma=texelFetch(depth,crop(p+offset/2),0).x;
+        float mb=texelFetch(depth,crop(p-offset/2),0).x;
+        bool forward=all(equal(qa,p+offset))&&abs(fa-z)<limit&&
+                     abs((fa-z)/span-sa)<=tolerance&&abs((fa-z)*.5-(ma-z))<=tolerance;
+        bool backward=all(equal(qb,p-offset))&&abs(fb-z)<limit&&
+                      abs((z-fb)/span-sb)<=tolerance&&abs((z-fb)*.5-(z-mb))<=tolerance;
+        if(forward&&backward&&abs((fa-z)-(z-fb))<=2.*tolerance)
+            return (receiver(qa,fa,wa)-receiver(qb,fb,wb))/(2.*span);
+        if(forward&&!backward)return (receiver(qa,fa,wa)-c)/span;
+        if(backward&&!forward)return (c-receiver(qb,fb,wb))/span;
+    }
     if(abs(sa-sb)>tolerance && max(abs(sa),abs(sb))<limit &&
        all(greaterThanEqual(p,2*step)) && all(lessThan(p+2*step,dims))){
         float za2=texelFetch(depth,p+2*step,0).x,zb2=texelFetch(depth,p-2*step,0).x;
@@ -82,14 +102,23 @@ vec3 derivative(ivec2 p,float z,ivec2 step,vec3 c) {
     }
     return dot(a,a)<dot(b,b)?a:b;
 }
+int receiverTile(ivec2 p){
+    ivec2 tile=((2*p+1)*ivec2(32,18))/(2*dims);
+    return tile.y*32+tile.x;
+}
+#include "../Lighting/shafts.glsl"
 bool mirror(ivec2 p,float z,inout vec3 base){
     if(panelCount==0u)return false;
+    uint mask=mirrorTiles[receiverTile(p)];
+    if(mask==0u)return false;
     vec2 ndc=2.*(vec2(p)+.5)/vec2(dims)-1.;
     if(!(screenRays[3].w<0.))return false;
     vec3 eye=screenRays[3].xyz;
     mat4 rows=transpose(worldToClip);
     vec3 incident=normalize(mat3(screenRays)*vec3(ndc,1.));
-    for(uint k=0u;k<panelCount;++k){
+    while(mask!=0u){
+        uint k=uint(findLSB(mask));
+        mask&=mask-1u;
         Panel panel=panels[k];
         vec3 n=panel.plane.xyz;
         float facing=-dot(incident,n);
@@ -112,7 +141,8 @@ bool mirror(ivec2 p,float z,inout vec3 base){
         vec3 origin=point+n*.05;
         vec3 dir=reflect(incident,finish==1u?ripple(n,point):n);
         float distanceHit;bool hitOpaque;
-        vec3 reflected=traceSpecular(origin,dir,distanceHit,hitOpaque,false);
+        vec3 travel;
+        vec3 reflected=traceSpecular(origin,dir,distanceHit,hitOpaque,false,travel);
         if(finish==1u){
             // A shallow pool has a dark teal bed and a stronger reflection
             // towards grazing incidence. The legacy cubemap is not used.
@@ -121,7 +151,7 @@ bool mirror(ivec2 p,float z,inout vec3 base){
         }else if(finish==2u){
             float fresnel=pow(1.-clamp(facing,0.,1.),3.);
             base=mix(base*vec3(.61,.72,.78),reflected,.43+.47*fresnel);
-        }else if(hitOpaque||effectFirst>0u){
+        }else if(hitOpaque||effectFirst>0u||(rayFlags&32u)!=0u){
             base=reflected*vec3(.945,.965,.985);
         }
         if(hitOpaque&&finish!=2u){
@@ -130,7 +160,7 @@ bool mirror(ivec2 p,float z,inout vec3 base){
             // the front of the glass. Reproject the virtual hit for DLSS.
             vec3 hit=origin+dir*distanceHit;
             vec4 virtualHit=vec4(hit-2.*n*dot(panel.plane,vec4(hit,1.)),1.);
-            vec4 a=currentVP*virtualHit,b=priorVP*virtualHit;
+            vec4 a=currentVP*virtualHit,b=priorVP*(virtualHit+vec4(reflect(travel,n),0.));
             vec2 shift=vec2(0.);
             if(a.w>.0001&&b.w>.0001&&all(lessThanEqual(abs(b.xy),vec2(b.w))))
                 shift=(b.xy/b.w-a.xy/a.w)*.5*vec2(dims);
@@ -170,7 +200,8 @@ vec4 traceWorld(ivec2 p,float z,bool rtAO,bool rtGI,out vec3 normal) {
     float aoWeight=rtAO?1.-smoothstep(.125*radius,.5*radius,resolution):0.;
     float giWeight=rtGI?1.-smoothstep(.125*reach,.5*reach,resolution):0.;
     if(max(aoWeight,giWeight)<=0.)return vec4(0.);
-    vec3 dx=derivative(p,z,ivec2(1,0),c),dy=derivative(p,z,ivec2(0,1),c);
+    int span=depthBias>.35*pixelWidth?2*int(clamp(ceil(2.*depthBias/max(.001,pixelWidth)),1.,16.)):1;
+    vec3 dx=derivative(p,z,ivec2(1,0),c,span),dy=derivative(p,z,ivec2(0,1),c,span);
     vec3 N=cross(dy,dx);
     if(!(dot(N,N)>1.e-16))return vec4(0.);
     N=normalize(N);
@@ -390,7 +421,7 @@ void shadePixel(ivec2 origin,ivec2 local,bool rtAO,bool rtGI) {
         imageStore(result,p,vec4(vec3(z),raw.a));return;
     }
     vec3 base=raw.rgb;
-    bool ao=(options&1u)!=0u, gi=(options&2u)!=0u, bloom=(options&4u)!=0u;
+    bool ao=(options&1u)!=0u, gi=(options&2u)!=0u, bloom=hasBloom();
     ao=ao&&!rtAO;
     gi=gi&&!rtGI;
     bool specular=mirror(p,sampleZ,base);
@@ -433,6 +464,7 @@ void shadePixel(ivec2 origin,ivec2 local,bool rtAO,bool rtGI) {
             if(gi)base+=keepLights*(.16+.84*raw.rgb)*sqrt(bounce/20.)*.45;
         }
     }
+    if(rtGI&&(rayFlags&16u)!=0u)base+=max(vec3(0.),1.-base)*lightShafts(p,sampleZ);
     if(bloom||hasHeat())glow(p,raw,base);
     illuminatePickups(p,base,specular);
     imageStore(result,p,vec4(clamp(base,0.,1.),raw.a));

@@ -26,6 +26,12 @@ static_assert(parse("VULKANMENU APPLY 2 0 0 0 0 1",{4318,511}).action==Action::u
 static_assert(parse(u"VULKANMENU APPLY 1 1 2 0 0",{4318,33}).action==Action::apply);
 static_assert(parse("VULKANMENU APPLY 1 0 4 0 0",{4318,32}).action==Action::unavailable);
 static_assert(parse("VULKANMENU STATUS 1",{}).action==Action::unavailable);
+static_assert(parse("VULKANMENU APPLY 3 5 2 1 1 1 3",{amdVendor,951}).action==Action::apply);
+static_assert(parse("VULKANMENU APPLY 3 2 2 0 0 0 2",{intelVendor,55}).action==Action::apply);
+static_assert(!Capabilities{intelVendor,65}.valid()&&!Capabilities{amdVendor,65}.valid());
+static_assert(!Capabilities{0x1234,1}.valid());
+static_assert(preference(u"VULKANMENU APPLY 3 2 4 0 1 1 3",{intelVendor,951}).settings.sr==SR::balanced);
+static_assert(!supported({intelVendor,951},preference(u"VULKANMENU APPLY 3 2 4 0 1 1 3",{intelVendor,951}).settings));
 static_assert(!Capabilities{65536,0}.valid());
 static_assert(!Capabilities{4318,1024}.valid());
 static_assert(!supported(full,{static_cast<SR>(255),FG::off,false,false}));
@@ -75,14 +81,14 @@ int main() {
     // All three protocol versions, two adapter families, all 10-bit masks
     // and every combination of syntactically valid settings.
     unsigned count=0;
-    for (unsigned vendor : {4318u,4098u}) for (unsigned mask=0;mask<=1023;++mask)
+    for (unsigned vendor : {4318u,4098u,32902u,1234u}) for (unsigned mask=0;mask<=1023;++mask)
     for (unsigned sr=0;sr<=5;++sr) for (unsigned fg : {0u,2u,4u})
     for (unsigned gi=0;gi<2;++gi) for (unsigned ao=0;ao<2;++ao) {
         const Capabilities caps{vendor,mask};
         constexpr unsigned srFlag[]={0,1,2,4,8,16};
         constexpr unsigned fgFlag[]={0,0,32,0,64};
         const unsigned needed=srFlag[sr] | fgFlag[fg] | (gi*128) | (ao*256);
-        const bool available=(vendor==4318 || mask%128==0) && (mask&needed)==needed && (sr||!fg);
+        const bool available=(vendor==4318 || ((vendor==4098 || vendor==32902) ? !(mask&72) : mask%128==0)) && (mask&needed)==needed && (sr||!fg);
         const auto text=std::to_string(sr)+" "+std::to_string(fg)+" "+std::to_string(gi)+" "+std::to_string(ao);
         const auto r=parse("VULKANMENU APPLY 1 "+text,caps);
         REQUIRE(r.action==(available?Action::apply:Action::unavailable));

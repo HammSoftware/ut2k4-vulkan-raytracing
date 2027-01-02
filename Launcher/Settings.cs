@@ -21,8 +21,14 @@ namespace Hamm {
                 new Component("Driver","Vulkan driver",
                     "For build 3374 Win64. Select Vulkan in the game's settings.",
                     @"System\VulkanDrv.dll",@"System\VulkanMenu.u"),
-                new Component("DLSS","NVIDIA DLSS runtime","Enable DLSS and Frame Generation in the game's Vulkan settings.",
+                new Component("DLSS","NVIDIA DLSS runtime","Enable DLSS, DLAA and NVIDIA Frame Generation.",
                     @"System\nvngx_dlss.dll",@"System\nvngx_dlssg.dll"),
+                new Component("Scaling","AMD FSR and Intel XeSS","Enable temporal upscaling and FSR Frame Generation.",
+                    @"System\amd_fidelityfx_vk.dll",
+                    @"System\libxess.dll",
+                    @"System\AMD-FSR-LICENSE.txt",
+                    @"System\Intel-XeSS-LICENSE.txt",
+                    @"System\Intel-XeSS-Third-Party.txt"),
                 new Component("Lab","Test map","DM-VulkanLab, textures and camera route.",
                     @"Maps\DM-VulkanLab.ut2",@"Textures\HammLabMaterials.utx",@"System\HammRoute.u")
             };
@@ -145,10 +151,15 @@ namespace Hamm {
             if(LabReady("",file=>true) || !LabReady(game,assets.Contains) ||
                LabReady(game,file=>file.EndsWith(".ut2")) || LabReady(game,file=>file.EndsWith(".utx")))return 27;
             var items=Component.List();
-            if(items.Length!=3 || items[0].Id!="Driver" || items[1].Id!="DLSS" || items[2].Id!="Lab")return 8;
+            if(items.Length!=4 || items[0].Id!="Driver" || items[1].Id!="DLSS" || items[2].Id!="Scaling" || items[3].Id!="Lab")return 8;
             var package=new HashSet<string>{
                 root+@"\VERSION",root+@"\Driver\VulkanDrv.dll",root+@"\Driver\VulkanMenu.u",
                 root+@"\DLSS\nvngx_dlss.dll",root+@"\DLSS\nvngx_dlssg.dll",
+                root+@"\Scaling\amd_fidelityfx_vk.dll",
+                root+@"\Scaling\libxess.dll",
+                root+@"\Scaling\AMD-FSR-LICENSE.txt",
+                root+@"\Scaling\Intel-XeSS-LICENSE.txt",
+                root+@"\Scaling\Intel-XeSS-Third-Party.txt",
                 root+@"\Lab\DM-VulkanLab.ut2",root+@"\Lab\HammLabMaterials.utx",root+@"\Lab\HammRoute.u"
             };
             foreach(var item in items) {
@@ -164,7 +175,7 @@ namespace Hamm {
                 if(item.CanInstall || !item.CanRemove || !item.Present)return 6;
             }
             var driver=items[0];
-            var lab=items[2];
+            var lab=items[3];
             lab.Inspect(root,game,path=>path!=game+@"\Maps\DM-VulkanLab.ut2");
             if(!lab.LegacyLab || !lab.CanInstall || !lab.CanRemove || lab.Present)return 24;
             lab.Inspect(root,game,path=>path!=game+@"\Maps\DM-HammLab.ut2");

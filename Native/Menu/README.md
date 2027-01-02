@@ -1,10 +1,12 @@
 # Vulkan-Menü für UT2004 3374 Win64
 
-Das eigenständige UnrealScript-Paket `System\VulkanMenu.u` erweitert die Einstellungen aus Haupt- und Pausenmenü. Die normale Anzeige behält ihre vorhandenen Renderer. Nur wenn sich `VulkanDrv.VulkanRenderDevice` als Klasse von `Engine.RenderDevice` laden lässt, erscheint zusätzlich **Vulkan 0.1.3**. Die Auswahl verwendet weiterhin das normale Wechsel- und Neustartverfahren des Spiels.
+Die fünf neuen Schalter sind anfangs ausgeschaltet. `VULKANMENU LOOK` meldet die Summe der aktiven Werte. Soft bloom hat den Wert 1, Auto exposure 2, Light shafts 4, Frame time graph 8 und HDR output 16. Die zweite Zahl gibt an, ob die Ausgabefläche scRGB unterstützt. Lichtstrahlen benötigen RTGI. Beim Übernehmen speichert der Treiber diese Einstellungen separat in `System\VulkanLook.ini`. Ältere Treiber behalten das bisherige Protokoll.
+
+Das eigenständige UnrealScript-Paket `System\VulkanMenu.u` erweitert die Einstellungen aus Haupt- und Pausenmenü. Die normale Anzeige behält ihre vorhandenen Renderer. Nur wenn sich `VulkanDrv.VulkanRenderDevice` als Klasse von `Engine.RenderDevice` laden lässt, erscheint zusätzlich **Vulkan 0.1.4**. Die Auswahl verwendet weiterhin das normale Wechsel- und Neustartverfahren des Spiels.
 
 Der zusätzliche Reiter **Vulkan** zeigt den Treiberstatus. Die Optionen bleiben gesperrt, bis der native Renderer aktiv ist und die unten beschriebene Statusabfrage gültig beantwortet. Die Erstellung eines Vulkan-Geräts, die Grafikfunktionen und das Speichern aktiver Einstellungen gehören zum nativen Treiber. Dieses Paket enthält ausschließlich Menü und Protokoll. Weder DXVK noch ein eigener Algorithmus zur Frame Generation werden geladen.
 
-Unter **Ray Tracing** schaltet **Ray-traced reflections** die Spiegelungen auf unterstützten Flächen ein und aus. Die Option ist auf kompatibler Hardware standardmäßig aktiv und arbeitet unabhängig von RTGI, RTAO und DLSS. Mit **Apply** übernimmt der Treiber die Auswahl. **Refresh** zeigt die aktuell aktiven Werte an.
+Unter **Ray Tracing** schaltet **Ray-traced reflections** die Spiegelungen auf unterstützten Flächen ein und aus. Die Option ist auf kompatibler Hardware standardmäßig aktiv und arbeitet unabhängig von RTGI, RTAO und DLSS. Mit **Apply** übernimmt der Treiber die Auswahl. Der Reiter lädt neu erkannte DLSS-Modi automatisch und behält dabei offene Änderungen an den Effekten bei.
 
 Mit **Reflection bounces** lässt sich bei aktiven Spiegelungen die maximale Zahl der Reflexionen pro Strahl von 1 bis 4 einstellen. Bei 1 ist das erste Spiegelbild sichtbar. Ab 2 kann sich darin eine weitere Fläche spiegeln. Mehr Reflexionen können die Bildrate senken. Der Standardwert ist 2. Beim Abschalten der Spiegelungen bleibt der gewählte Wert gespeichert.
 
@@ -62,6 +64,8 @@ Die Quellen wurden mit `UCC batchexport` aus eigenen temporären Kopien von `Eng
 
 | Eingabe | Ausgabe bei Erfolg |
 | --- | --- |
+| `VULKANMENU LOOK` | `LOOK1 <Maske> <HDR verfügbar>` |
+| `VULKANMENU LOOK <Maske>` | `LOOK1 OK` |
 | `VULKANMENU STATUS 3` | `VKM3 <VendorID> <Features> <SR> <FG> <RTGI> <RTAO> <Reflections> <Bounces>` |
 | `VULKANMENU APPLY 3 <SR> <FG> <RTGI> <RTAO> <Reflections> <Bounces>` | `VKM3 OK` |
 | `VULKANMENU STATUS 2` | `VKM2 <VendorID> <Features> <SR> <FG> <RTGI> <RTAO> <Reflections>` |
@@ -71,26 +75,26 @@ Die Quellen wurden mit `UCC batchexport` aus eigenen temporären Kopien von `Eng
 
 Version 3 ergänzt das Pflichtfeld `Bounces` mit einem Wert von 1 bis 4. Die Featuremaske bleibt gegenüber Version 2 unverändert. `APPLY 1` und `APPLY 2` setzen die Reflexionstiefe auf 2. Version 2 unterstützt bereits den Schalter `Reflections`. `STATUS 1` blendet Bit 512 aus. `APPLY 1` aktiviert Spiegelungen bei vorhandener Unterstützung. Antwortet ein älterer Treiber auf `STATUS 3` mit `VKM1 INVALID`, fragt das Menü Version 2 und bei derselben Antwort Version 1 ab. Es sperrt jeweils die fehlenden Einstellungen.
 
-`VendorID` ist die PCI-Herstellerkennung der aktiven GPU in Dezimalform. Nur NVIDIA mit dem Wert 4318 darf DLSS- und Frame-Generation-Bits melden. `Features` ist die Summe der freigegebenen Bits. Null bedeutet, dass der Treiber zurzeit keine der Optionen freigibt.
+`VendorID` ist die PCI-Herstellerkennung der aktiven GPU in Dezimalform. 4318 steht für NVIDIA, 4098 für AMD und 32902 für Intel. Die Bits 1, 2, 4 und 16 bezeichnen die entsprechenden Modi von DLSS, FSR oder XeSS. AMD und Intel erhalten Bit 32 nur mit verfügbarem FSR Frame Generation. Bits 8 und 64 sind für NVIDIA reserviert. `Features` ist die Summe der freigegebenen Bits. Null bedeutet, dass der Treiber zurzeit keine der Optionen freigibt.
 
 | Bitwert | Funktion | Feld und Wert |
 | ---: | --- | --- |
-| 1 | DLSS Quality | SR 1 |
-| 2 | DLSS Balanced | SR 2 |
-| 4 | DLSS Performance | SR 3 |
+| 1 | Quality | SR 1 |
+| 2 | Balanced | SR 2 |
+| 4 | Performance | SR 3 |
 | 8 | DLSS Ultra Performance | SR 4 |
-| 16 | DLAA in nativer Auflösung | SR 5 |
-| 32 | NVIDIA Frame Generation 2× | FG 2 |
+| 16 | DLAA oder Native AA in nativer Auflösung | SR 5 |
+| 32 | NVIDIA oder FSR Frame Generation 2× | FG 2 |
 | 64 | NVIDIA Frame Generation 4× | FG 4 |
 | 128 | Raytracing Global Illumination | RTGI 1 |
 | 256 | Raytracing Ambient Occlusion | RTAO 1 |
 | 512 | Ray-traced reflections | Reflections 1 |
 
-Für Frame Generation muss ein DLSS-Modus oder DLAA aktiv sein. Die Erkennung erfolgt über die NVIDIA-NGX-Laufzeit. **2×** erzeugt ein Zwischenbild, **4×** benötigt die Freigabe für drei Zwischenbilder. Bei deaktivierter Skalierung und deaktiviertem DLAA setzt das Menü FG auf 0 zurück. Waffen und HUD werden auf jedes Bild in Ausgabeauflösung gezeichnet.
+Für Frame Generation muss ein temporaler Modus aktiv sein. 2× erzeugt ein Zwischenbild. 4× erfordert NVIDIA NGX mit drei Zwischenbildern. Waffen und HUD werden auf jedes Bild in Ausgabeauflösung gezeichnet.
 
 Für die Schalter und Modi der Tabelle bedeutet 0 „Aus“. Das Feld `Bounces` bleibt auch bei deaktivierten Spiegelungen im Bereich 1 bis 4. In der C++-Integration die SR-Werte ausdrücklich auf die internen Renderer-Modi abbilden. Die Reihenfolge weicht vom internen `utvk::Quality` ab. Unimplementierte Modi bleiben gesperrt.
 
-Vor STATUS und APPLY die aktiven Fähigkeiten für Gerät, Treiber, Präsentationspfad und Auflösung ermitteln. Die VendorID allein schaltet keine Funktion ein. Für jeden DLSS- und Frame-Generation-Modus ist eine erfolgreiche Prüfung der entsprechenden NVIDIA-Laufzeitfunktionen erforderlich. Die Freigaben für 2× und 4× sind voneinander unabhängig. Raytracing darf allein für betriebsbereite Pipelines mit passender Hardware gemeldet werden. Ein alternativer Effekt darf das jeweilige Bit nicht setzen.
+Vor STATUS und APPLY die aktiven Fähigkeiten für Gerät, Treiber, Präsentationspfad und Auflösung ermitteln. Die VendorID allein schaltet keine Funktion ein. Die jeweilige Laufzeit muss verfügbar sein. Die Freigaben für 2× und 4× sind voneinander unabhängig. Raytracing darf allein für betriebsbereite Pipelines mit passender Hardware gemeldet werden. Ein alternativer Effekt darf das jeweilige Bit nicht setzen.
 
 Der Adapter prüft bei APPLY zusätzlich die gesamte Kombination, aktiviert und speichert sie und liest anschließend die tatsächlich geltenden Einstellungen zurück. Bei Fehlern den letzten gültigen Zustand bewahren. `utvk::menu::reply` liefert nur bei bestätigter Übernahme und passenden aktiven Werten `OK`. Jede Antwort beginnt mit dem Versionskürzel der Anfrage. Die möglichen Fehlerantworten in Version 3 lauten `VKM3 INVALID`, `VKM3 UNAVAILABLE` und `VKM3 ERROR`. Das Menü liest vor und nach APPLY den Status erneut.
 
@@ -130,7 +134,7 @@ Ohne nativen Treiber prüft der optionale Schalter `-VerifyRestart` auf Systemen
 .\test_menu.ps1 -GameRoot 'D:\Games\UT2004' -NativeDriver -VerifyRestart -KeepScratch
 ```
 
-`-NativeDriver` kopiert den lokalen Build `build\Native\VulkanDrv.dll` in die Testkopie. Der Test startet mit Direct3D 11 und prüft den zusätzlichen Eintrag **Vulkan 0.1.3**. Nach der Abbruchprobe bestätigt er den Wechsel im Spiel mit aufgeschobenem Neustart. Das Skript startet die Kopie über den isolierten Starter erneut und prüft die zuvor im Spiel gewählte Klasse. Es prüft die Antwort auf `VULKANMENU STATUS 2` und vergleicht die Freigabe der fünf Bedienelemente mit der gemeldeten Bitmaske. Falls RTGI und RTAO beide verfügbar und ausgeschaltet sind, aktiviert es beide und schaltet die Spiegelungen aus. Nach **Apply** liest es den Status erneut und kontrolliert die gespeicherten Werte. Danach wählt es wieder Direct3D 11. Mit `-VerifyRestart` folgt ein dritter Start zur Kontrolle von Direct3D 11. Dieser letzte Durchgang wiederholt auch die Auswahl von Vulkan in der temporären INI.
+`-NativeDriver` kopiert den lokalen Build `build\Native\VulkanDrv.dll` in die Testkopie. Der Test startet mit Direct3D 11 und prüft den zusätzlichen Eintrag **Vulkan 0.1.4**. Nach der Abbruchprobe bestätigt er den Wechsel im Spiel mit aufgeschobenem Neustart. Das Skript startet die Kopie über den isolierten Starter erneut und prüft die zuvor im Spiel gewählte Klasse. Es prüft die Antwort auf `VULKANMENU STATUS 2` und vergleicht die Freigabe der fünf Bedienelemente mit der gemeldeten Bitmaske. Falls RTGI und RTAO beide verfügbar und ausgeschaltet sind, aktiviert es beide und schaltet die Spiegelungen aus. Nach **Apply** liest es den Status erneut und kontrolliert die gespeicherten Werte. Danach wählt es wieder Direct3D 11. Mit `-VerifyRestart` folgt ein dritter Start zur Kontrolle von Direct3D 11. Dieser letzte Durchgang wiederholt auch die Auswahl von Vulkan in der temporären INI.
 
 Der zusätzliche Aufruf mit `-StartRenderer Anti -NativeDriver -WithDLSS -VerifyRestart` prüft den Wechsel von Anti über Vulkan zurück zu Anti. Dazu wird die signierte NVIDIA-Laufzeit in die getrennte Spielkopie aufgenommen. Am 28.12.2026 meldete die GeForce RTX 4070 Ti im aktiven Vulkan-Reiter zunächst `VKM1 4318 407 0 0 0 0` und nach dem Anwenden `VKM1 4318 407 1 0 1 1`. Quality, RTGI und RTAO waren aktiv. Die INI wurde gespeichert. Der Test prüft die DLSS-Auswertung im Log. `Results/NativeMenuTests.txt` protokolliert den dabei geprüften Build. Die Neustartschaltfläche wird wegen der Desktop-Trennung nicht direkt betätigt.
 

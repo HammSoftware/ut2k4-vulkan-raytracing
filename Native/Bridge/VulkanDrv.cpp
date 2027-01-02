@@ -41,7 +41,7 @@ bool StartVulkan(UrGLBackend&, void* hwnd, int width, int height,std::unique_ptr
 bool HasPresented(const UrGLBackend&);
 unsigned FramegenRate(const UrGLBackend&);
 void TagGlass(UrGLBackend&,uint64_t id,bool window);
-void TagLaminate(UrGLBackend&,uint64_t id);
+void TagLaminate(UrGLBackend&,uint64_t id,bool polished=false);
 void TagMagnifier(UrGLBackend&,uint64_t id);
 void TagStageLED(UrGLBackend&,uint64_t id,bool beam);
 void TagTank(UrGLBackend&,uint64_t id);
@@ -50,6 +50,7 @@ void AddMover(UrGLBackend&,const std::string&,std::vector<utvk::RayVertex>&&,std
 void AddWaterSurface(UrGLBackend&,const std::wstring&,unsigned,float,float,float);
 bool SetWaterMaterial(UrGLBackend&,const wchar_t*,bool caustics);
 void SetLostfaith(UrGLBackend&,bool);
+void SetFlagLight(UrGLBackend&,const utvk::RayLight&);
 void TagCrt(UrGLBackend&,uint64_t id);
 void TagBakedFloor(UrGLBackend&,uint64_t id);
 void TagRoadOverlay(UrGLBackend&,uint64_t id);
@@ -70,6 +71,7 @@ GLuint cachedStream(const UrGLBackend&,uint64_t,int,bool,size_t,int);
 uint8_t* dynamicVertices(UrGLBackend&,size_t);
 void TagEmission(UrGLBackend&,uint64_t id,utvk::Emission);
 void SetWeaponFinish(UrGLBackend&,utvk::WeaponFinish);
+void TagFinish(UrGLBackend&,uint64_t id,const wchar_t*);
 void StopVulkan(UrGLBackend&);
 utvk::RayScene* newLevel(UrGLBackend&,void* token,bool& reflections);
 std::string ExecVulkan(UrGLBackend&, const wchar_t*);
@@ -133,7 +135,8 @@ utvk::WeaponFinish StockWeapon(const UMaterial* item,int type,const wchar_t* id,
         // NewSniperRifle, with separate first- and third-person skins.
         if(is(L"RocketTex0")||is(L"SniperTex0")||is(L"ShieldTex0"))return W::Reduced;
         if(is(L"ShockTex0"))return W::Shock; // SuperShockRiflePickup
-        if(is(L"SniperScreen1C")||is(L"SniperScreen1")||is(L"SniperScreen2"))return W::LightningDisplay;
+        if(is(L"SniperScreen1C")||is(L"SniperScreen1"))return W::LightningSight;
+        if(is(L"SniperScreen2"))return W::LightningDisplay;
         if(is(L"BioRifleGlass0"))return W::BioGlass;
         if(is(L"BioRifleTex0"))return W::BioMetal;
         if(is(L"RedeemerTex0")||is(L"Rmissle"))return W::Redeemer;
@@ -189,6 +192,9 @@ void StockEmission(urgl::UrGLBackend& backend,const UMaterial* item,urgl::Materi
                     // This shader also supplies the green plasma bitmap.
                     if(_wcsicmp(token,L"LinkGunShader"))return;
                 }
+                const auto& base=desc.stages[0];
+                if((type&MT_Texture)&&base.isValid&&!base.isCubemap)
+                    urgl::TagFinish(backend,base.texCacheId,token);
             }
             // Team-coloured LED inserts use separate material slots from the
             // graphite surround. Do not brighten the rest of the rail mesh.
@@ -203,6 +209,18 @@ void StockEmission(urgl::UrGLBackend& backend,const UMaterial* item,urgl::Materi
                     const auto& stage=desc.stages[0];
                     if(stage.isValid&&!stage.isCubemap)urgl::TagEmission(backend,stage.texCacheId,E::Lamp);
                     return;
+                }
+            }
+            if((type&MT_Texture)&&((*token|32)==L'f'||(*token|32)==L'g'||(*token|32)==L'p')&&
+               ObjectClassOf(item)==&UTextureClass){
+                const bool polished=!_wcsicmp(token,L"Portoro");
+                if(polished||!_wcsicmp(token,L"Flurlaminat")||!_wcsicmp(token,L"Grillemail")){
+                    const auto* pkg=ReadOffset<void*>(item,kUObjectOuterOffset);
+                    if(pkg&&!ReadOffset<void*>(pkg,kUObjectOuterOffset)&&!_wcsicmp(name(pkg),L"PDStadtpark")){
+                        const auto& stage=desc.stages[0];
+                        if(stage.isValid&&!stage.isCubemap)urgl::TagLaminate(backend,stage.texCacheId,polished);
+                        return;
+                    }
                 }
             }
             // Separate opal and brass sections. Never classify the lamp
@@ -880,7 +898,64 @@ void CapturePlayerSkin(urgl::UrGLBackend& backend,UMaterial* material,const urgl
 }
 
 class FVulkanRenderInterface final : public FRenderInterface {
+    using Clock=std::chrono::steady_clock;
+    struct Measure {
+        Clock::duration* sum{};
+        Clock::time_point at{};
+        Measure(bool enabled,Clock::duration& out){
+            if(enabled){sum=&out;at=Clock::now();}
+        }
+        ~Measure(){if(sum)*sum+=Clock::now()-at;}
+    };
+    const bool profiling=std::getenv("UTVK_PROFILE")!=nullptr;
+    bool flagReported=false;
+    float FlagLightScale(const FDynamicLight& light){
+        // Stock team flags move with the carrier's animated attachment.
+        // Inside its small orbit non-incidence lighting is strongest on
+        // the view weapon. Give that orbit a gentle, constant gain, then
+        // smoothly restore the authored intensity for other players.
+        const auto* cls=ObjectClassOf(light.Actor);
+        const auto* names=gImports.names;
+        if(!cls||!names||!names->Data)return 1.f;
+        const auto id=ReadOffset<int>(cls,kUObjectNameOffset);
+        if(id<0||id>=names->ArrayNum)return 1.f;
+        const auto* entry=static_cast<void**>(names->Data)[id];
+        if(!entry)return 1.f;
+        const auto* name=reinterpret_cast<const wchar_t*>(static_cast<const uint8_t*>(entry)+kFNameEntryNameOffset);
+        if(_wcsicmp(name,L"xRedFlag")&&_wcsicmp(name,L"xBlueFlag"))return 1.f;
+        const auto& m=B.State().view.m;
+        const auto& p=light.Position;
+        float distance2=0;
+        for(unsigned j=0;j<3;++j){
+            float q=m[j]*p.X+m[j+4]*p.Y+m[j+8]*p.Z+m[12+j];
+            distance2+=q*q;
+        }
+        if(!std::isfinite(distance2))return 1.f;
+        const float t=std::clamp((std::sqrt(distance2)-48.f)/80.f,0.f,1.f);
+        const float scale=.2f+.8f*t*t*(3.f-2.f*t);
+        if(light.Radius>0.f)
+            urgl::SetFlagLight(B,{{p.X,p.Y,p.Z},light.Radius,
+                {light.ColorR*scale,light.ColorG*scale,light.ColorB*scale},1.f});
+        if(profiling&&!flagReported&&scale<1.f){
+            char msg[128];
+            snprintf(msg,sizeof(msg),"VulkanDrv: near flag %ls, gain %.3f at %.1f",name,scale,std::sqrt(distance2));
+            Log(msg);
+            flagReported=true;
+        }
+        return scale;
+    }
+    unsigned samples{};
+    Clock::duration materialTime{},streamTime{},drawTime{},stockTime{};
 public:
+    void ReportTimings(){
+        if(!profiling||++samples<24)return;
+        auto ms=[](Clock::duration t){return std::chrono::duration<double,std::milli>(t).count()/24.;};
+        char report[256];
+        std::snprintf(report,sizeof(report),"VulkanDrv: interface CPU (24 frames) ms material %.3f (stock %.3f) streams %.3f draw %.3f",
+                      ms(materialTime),ms(stockTime),ms(streamTime),ms(drawTime));
+        Log(report);
+        samples=0;materialTime=stockTime=streamTime=drawTime=Clock::duration{};
+    }
     FVulkanRenderInterface(urgl::UrGLBackend& backend, urgl::SidecarStore& sidecars)
         : B(backend), Sidecars(sidecars) {}
 
@@ -927,6 +1002,7 @@ public:
                 // Negate the incoming light direction to form the surface-to-light vector.
                 desc.direction = {Light->Direction.X, Light->Direction.Y, Light->Direction.Z};
             } else if (effect == LE_QuadraticNonIncidence) {
+                k *= FlagLightScale(*Light);
                 desc.directional = false;
                 desc.quadratic = true;
                 desc.position = {Light->Position.X, Light->Position.Y, Light->Position.Z};
@@ -967,10 +1043,12 @@ public:
         B.SetTransform(static_cast<urgl::TransformType>(Type), m);
     }
     void SetMaterial(UMaterial* Material, FString*, UMaterial**, INT* NumPasses) override {
+        Measure total(profiling,materialTime);
         const float timeSeconds = ViewportTimeSeconds(currentViewport);
         urgl::MaterialDesc desc = urgl_linux::TranslateMaterial(
             B, Sidecars, Material, currentViewport, timeSeconds, B.State().lightingOnly);
         B.SetMaterial(desc);
+        Measure stock(profiling,stockTime);
         StockMaterial(B,Material,B.State().material,onGael);
         CapturePlayerSkin(B,Material,B.State().material);
         if (NumPasses) *NumPasses = 1;
@@ -984,7 +1062,11 @@ public:
     void SetPrecacheMode(EPrecacheMode) override {}
     void SetZBias(INT ZBias) override { B.State().zBias = ZBias; }
     INT SetVertexStreams(EVertexShader, FVertexStream** Streams, INT NumStreams) override {
-        urgl::StreamLayout layout{};
+        Measure measure(profiling,streamTime);
+        // Fill only the live prefix. A StreamLayout contains 16 full
+        // descriptions and an ordinary draw uses just one to three.
+        auto& layout=B.State().streams;
+        layout.streamCount=0;
         if (Streams && NumStreams > 0) {
             const INT count = std::min<INT>(NumStreams, static_cast<INT>(urgl::kMaxVertexStreams));
             int nextTexCoord = 0;
@@ -1019,11 +1101,13 @@ public:
                 }
             }
         }
-        B.BindVertexStreams(layout);
+        if(!layout.streamCount)layout.streams[0]={};
         return 0;
     }
     INT SetDynamicStream(EVertexShader, FVertexStream* Stream) override {
-        urgl::StreamLayout layout{};
+        Measure measure(profiling,streamTime);
+        auto& layout=B.State().streams;
+        layout.streamCount=0;
         if (Stream) {
             const INT sizeBytes = Stream->GetSize();
             if (sizeBytes > 0) {
@@ -1047,10 +1131,11 @@ public:
                 }
             }
         }
-        B.BindVertexStreams(layout);
+        if(!layout.streamCount)layout.streams[0]={};
         return 0;
     }
     INT SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex) override {
+        Measure measure(profiling,streamTime);
         if (!IndexBuffer) {
             B.BindIndexBuffer(0, 0, 2, BaseIndex, 0, false); // intentionally non-indexed
             return 0;
@@ -1075,6 +1160,7 @@ public:
         return 0;
     }
     INT SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex) override {
+        Measure measure(profiling,streamTime);
         if (!IndexBuffer) {
             B.BindIndexBuffer(0, 0, 2, BaseIndex, 0, false); // intentionally non-indexed
             return 0;
@@ -1093,6 +1179,7 @@ public:
     }
     void DrawPrimitive(EPrimitiveType PrimitiveType, INT FirstIndex, INT NumPrimitives,
                        INT MinIndex, INT MaxIndex) override {
+        Measure measure(profiling,drawTime);
         B.DrawPrimitive(static_cast<urgl::PrimitiveType>(PrimitiveType), FirstIndex, NumPrimitives,
                         MinIndex, MaxIndex);
     }
@@ -1317,14 +1404,18 @@ void DeviceRestoreGamma(UVulkanRenderDevice* self) {
     if (self && self->Device) self->Device->backend.SetColorCorrection(0.5f, 0.5f, 1.0f);
 }
 
-void LoadRayLevel(DeviceState& device,UViewport* viewport) {
+void IdentifyLevel(DeviceState& device,UViewport* viewport) {
     using namespace utvk::level;
-    auto& backend=device.backend;
     auto* token=levelToken(viewport);
     if(device.currentLevel!=token){
         device.currentMap=mapName(viewport);
         device.currentLevel=token;
     }
+}
+void LoadRayLevel(DeviceState& device) {
+    using namespace utvk::level;
+    auto& backend=device.backend;
+    auto* token=device.currentLevel;
     const auto& name=device.currentMap;
     const bool door=!_wcsicmp(name.c_str(),L"CTF-Paydor-Alpha-2");
     urgl::SetPaydorDoor(backend,door);
@@ -1381,8 +1472,9 @@ FRenderInterface* DeviceLock(UVulkanRenderDevice* self, UViewport* viewport, BYT
         if (!s.frameOpen) {
             if (!EnsureSurface(s, viewport)) return nullptr;
             SyncViewportGamma(viewport, s.backend);
+            IdentifyLevel(s,viewport);
             s.backend.BeginFrame(s.width, s.height);
-            LoadRayLevel(s,viewport);
+            LoadRayLevel(s);
             urgl::SetLightTime(s.backend,ViewportTimeSeconds(viewport));
             s.frameOpen = true;
         }
@@ -1405,6 +1497,7 @@ void DevicePresent(UVulkanRenderDevice* self, UViewport*) {
     if (!std::exchange(s.frameOpen, false)) return;
     try {
         s.backend.EndFrame(); // Includes vkQueuePresentKHR.
+        s.renderInterface.ReportTimings();
         if (s.startupWindow && urgl::HasPresented(s.backend))
             utvk::platform::StartupBackground(s.startupWindow, nullptr);
     } catch (...) {

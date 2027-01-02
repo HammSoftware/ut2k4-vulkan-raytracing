@@ -4,9 +4,13 @@ layout(location=1) in vec2 uv;
 layout(location=2) in vec4 color;
 layout(location=3) in vec4 light;
 #ifdef COVER_INSTANCE
+layout(constant_id=0) const bool rigid=false;
 layout(location=4) in mat4 instanceCurrent;
-layout(location=8) in float instanceAlpha;
+// Terrain reads per-instance alpha from X. Rigid meshes use the original
+// packed vertex normal, colour, UVs and alpha cutoff.
+layout(location=8) in vec4 instanceSurface;
 layout(location=10) in mat4 instancePrevious;
+layout(location=14) in ivec4 motionOffset;
 #else
 layout(location=4) in ivec4 motionOffset;
 layout(location=5) in vec4 extraA;
@@ -30,7 +34,8 @@ layout(location=3) out vec4 last;
 void main(){
 #ifdef COVER_INSTANCE
     now=instanceCurrent*vec4(position,1);
-    last=instancePrevious*vec4(position,1);
+    vec3 prior=rigid ? position+vec3(motionOffset.xyz)*(float(motionOffset.w)/1024.0) : position;
+    last=instancePrevious*vec4(prior,1);
 #else
     now=cur*vec4(position,1);
     vec3 prior=position+vec3(motionOffset.xyz)*(float(motionOffset.w)/1024.0);
@@ -41,8 +46,8 @@ void main(){
     texcoord=uv;
     tint=color;
 #ifdef COVER_INSTANCE
-    worldNormal=vec4(0,0,0,1);
-    lightUV=vec4(light.xyz,instanceAlpha);
+    worldNormal=rigid ? instanceSurface : vec4(0,0,0,1);
+    lightUV=rigid ? light : vec4(light.xyz,instanceSurface.x);
     style=drawStyle;
     layerA=vec4(0);layerB=vec4(0);envDirection=vec3(0);
 #else

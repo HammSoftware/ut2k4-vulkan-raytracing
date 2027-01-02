@@ -2,13 +2,13 @@
 
 **A native Vulkan 1.3 renderer for Unreal Tournament 2004 on Windows.** See the room behind you in a mirror, light from lava on the wall beside it, and softer shadows where objects meet. The driver runs inside UT2004 and adds a Vulkan tab to the game's settings.
 
-[**Download 0.1.3**](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.3/Vulkan-for-UT2K4-v0.1.3-Win64.zip) · [**Compare 15 effects**](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) · [Requirements](#requirements) · [Installation](#install-and-start) · [Original maps](#original-maps)
+[**Download 0.1.4**](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.4/Vulkan-for-UT2K4-v0.1.4-Win64.zip) · [**Compare 15 effects**](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) · [Requirements](#requirements) · [Installation](#install-and-start) · [Original maps](#original-maps)
 
 ## Compare the effects
 
 [Open the interactive gallery](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) to compare effects. Drag the divider or use the arrow keys for fine adjustments. The ultrawide view has two aspect ratio buttons, and the frame time graph opens on its own.
 
-**0.1.3 is the public release.** The gallery was captured with the 0.1.4 development build on a GeForce RTX 4070 Ti. Light shafts, soft bloom, auto exposure, HDR output and the frame time graph are previews of that build.
+**Version 0.1.4 adds experimental AMD Radeon and Intel Arc support.** The Vulkan tab follows the GPU that renders the game. Install the optional runtime for that GPU to unlock temporal upscaling and frame generation. The gallery was captured on a GeForce RTX 4070 Ti.
 
 <!-- showcase:start -->
 <details open>
@@ -143,20 +143,31 @@ Teal tracks game frame time and gold tracks GPU time. The first grid line marks 
 
 ## What changes in the game
 
-- **Ray-traced reflections** show scenery, moving players and weapons on compatible glass, metal and water. Start at two bounces. More bounces can reveal a scene seen through another reflection, at a higher GPU cost. The Classic Sniper Rifle also shows the aiming point in the small red lens.
+- **Ray-traced reflections** show scenery, moving players and weapons on compatible glass, metal and water. Start at two bounces. More bounces can reveal a scene seen through another reflection, at a higher GPU cost. The Classic Sniper Rifle’s red lens and the Lightning Gun’s light blue screen show a magnified view of your aim beneath the original reticle and markings.
 - **Global illumination (RTGI)** traces one indirect bounce. **Ambient occlusion (RTAO)** adds contact shadows along seams and under objects. You can enable either independently.
-- **DLSS Super Resolution** reconstructs the output from a smaller input. **DLAA** uses the full output resolution to smooth edges. Choose one of these to enable **NVIDIA Frame Generation** on supported hardware.
+- **Temporal upscaling** uses a lower input resolution, motion vectors and depth to reconstruct the display image. Quality preserves more detail than Performance. Choose native anti-aliasing to keep full resolution.
 - **Frame Generation** inserts intermediate images. It leaves the simulation and input sampling rate unchanged. Type `stat fps` to see current and average game FPS. With Frame Generation active, `gen FPS` includes generated frames accepted for presentation. Type `stat fpos` to move the counter.
 - **Ultrawide support** includes 21:9 and 32:9. With the game's Horizontal+ setting, you see more on either side while keeping the same vertical view.
 
 UT2004 loads `VulkanDrv.VulkanRenderDevice` directly. The installer leaves your current renderer selected until you switch.
 
+## Which GPU features can I use?
+
+Open **Settings → Vulkan**. On a PC with integrated and discrete graphics, the game uses the active Vulkan adapter to choose the labels. Start with **Quality** and apply the change before measuring performance.
+
+- **AMD Radeon** uses [FSR 3.1](https://gpuopen.com/learn/amd_fsr_3_1_release/) with Quality, Balanced, Performance or Native AA. FSR Frame Generation can insert one frame per rendered frame (2×).
+- **Intel Arc** uses [Intel XeSS](https://github.com/intel/xess/releases/tag/v3.0.2) with Quality, Balanced, Performance or XeSS Native AA. The optional 2× mode uses **FSR Frame Generation** with XeSS. Intel's [XeSS-FG](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md) uses DirectX 12.
+- **NVIDIA GeForce RTX** uses DLSS Super Resolution or DLAA with NVIDIA Frame Generation where available.
+
+**Compatibility is experimental.** The FSR and XeSS Vulkan runtimes were exercised on a GeForce RTX 4070 Ti in an offscreen test, including 2× frame interpolation. Physical Radeon and Intel GPUs still need game testing. Very large changes in the image can cause FSR to repeat a frame. Driver support, the installed runtimes and available GPU resources determine which modes work. Select an upscaling or native AA mode to enable Frame Generation. With scaling off the game renders at native resolution.
+
 ## Requirements
 
-- **Windows 11, 64-bit** is the supported operating system. Windows 10 x64 may also work with a suitable [Vulkan driver](https://developer.nvidia.com/vulkan-driver), but is untested and unsupported.
+- **Windows 11, 64-bit** is the supported operating system. Windows 10 x64 may also work with a suitable Vulkan driver, but is untested and unsupported.
 - **Unreal Tournament 2004 with [OldUnreal’s 3374 RC3 community patch for Windows](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3)**. The [Windows ZIP](https://github.com/OldUnreal/UT2004Patches/releases/download/3374-rc3/OldUnreal-UT2004Patch3374-Windows-d906d39a.zip) has `d906d39a` in its filename. The game inside reports Win64 revision `185bad7f` in `System\Build.ini` and `System\UT2004.log`. The installer checks `Core.dll` and `Engine.dll` against this exact build.
 - **A GPU and driver with Vulkan 1.3**, dynamic rendering and swapchain support. Install a current graphics driver and check its Vulkan support.
-- **NVIDIA GeForce RTX** for supported ray-traced reflections, RTGI and RTAO in this release. We plan to test and support AMD and Intel GPUs for Vulkan and ray tracing in future releases.
+- **Ray-traced reflections, RTGI and RTAO** use Vulkan ray queries on compatible AMD, Intel and NVIDIA hardware. They require buffer device addresses, acceleration structures and ray queries. These checks are independent of the optional runtimes.
+- **AMD FSR and Intel XeSS** is the optional installer component for Radeon and Intel GPUs. Both libraries are included because the XeSS path also uses FSR for frame generation.
 - **NVIDIA DLSS runtime** for DLSS and DLAA. The installer includes it as an optional component. GeForce RTX 20 series and newer support Super Resolution and DLAA. Frame Generation requires RTX 40 series or newer for 2× and RTX 50 series for 4×. The menu shows the modes reported by your driver and runtime. [NVIDIA DLSS compatibility](https://www.nvidia.com/en-us/geforce/technologies/dlss/)
 - **.NET Framework 4.8** and write access to the game folder for installation.
 
@@ -167,9 +178,9 @@ This build installs, checks, updates and removes files directly in **Vulkan for 
 1. Close UT2004 and UnrealEd. Extract the entire ZIP into a new folder outside your game folder.
 2. Run **Vulkan for UT2K4.exe**. Confirm the detected folder or use **Browse** to select `System\UT2004.exe`.
 3. Check the game version above the folder. **Patch info** links to the supported [OldUnreal 3374 RC3 Windows patch](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3) and driver releases. If you have a newer game build, check for a compatible driver before changing your game. After patching, click **Refresh**.
-4. Once the game shows **Compatible**, click **Install** next to **Vulkan driver**. Install **NVIDIA DLSS runtime** and **Test map** if you want to use those features.
+4. Once the game shows **Compatible**, click **Install** next to **Vulkan driver**. For upscaling, install **AMD FSR and Intel XeSS** or **NVIDIA DLSS runtime** according to your GPU. **Test map** is optional.
 
-![The installer showing the Vulkan driver, NVIDIA runtime and Test map as separate options](docs/screenshots/installer.png)
+![The installer showing the driver, both runtime options and the test map as separate options](docs/screenshots/installer.png)
 
 Click **Launch game**. Open **Settings → Display → Render Device**, choose **Vulkan** with the version you installed and confirm the restart.
 
@@ -177,7 +188,7 @@ Click **Launch game**. Open **Settings → Display → Render Device**, choose *
 
 Open **Settings → Vulkan**, select the effects you want and click **Apply**. Start with two reflection bounces and increase the setting if you have GPU time to spare.
 
-### 0.1.4 development preview
+### Display and lighting in 0.1.4
 
 The five additional switches start off. Use **Settings → Vulkan → Apply** to save changes.
 
@@ -230,7 +241,7 @@ If a previous uninstall left a modified `VulkanDrv.dll` or `VulkanMenu.u` behind
 
 **About** shows the installer version. The **Vulkan driver** row shows the installed version. Enter `VULKANVERSION` in the game console to check which driver is loaded.
 
-Close UT2004 and UnrealEd, then use **Check for updates** or **Update** in a newer package. The app asks before downloading. Updates replace the driver and the menu together. They preserve your renderer selection, installer, test map and NVIDIA runtime.
+Close UT2004 and UnrealEd, then use **Check for updates** or **Update** in a newer package. The app asks before downloading. Updates replace the driver and the menu together. They preserve your renderer selection, installer, test map and optional runtimes. **Upgrading from 0.1.3 on Radeon or Intel?** Download and extract the full 0.1.4 ZIP to get the new installer, then install **AMD FSR and Intel XeSS**. The older updater only replaces the driver and menu.
 
 To switch back, choose the previous renderer under **Settings → Display** and restart. If the game cannot start, close it and UnrealEd, then use **Uninstall** in the driver row with the same Windows account. Remove the optional components separately.
 
@@ -238,7 +249,7 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 ## Known limits and feedback
 
-This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.3/RayTracing/README.md) for details.
+This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.4/RayTracing/README.md) for details.
 
 The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004.ini`. This can conflict with other menu mods. Uninstall restores the previous controller and renderer if the Vulkan entries are still selected.
 
@@ -246,6 +257,6 @@ The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004
 
 Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the ZIP's SHA-256 checksum with the published `SHA256SUMS.txt` before extracting the archive.
 
-Provided as is, without warranty of completeness, compatibility or correct operation. Project code is available under the [Mozilla Public License 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.md) for the UrGLDrv adapter, NVIDIA runtime and other dependencies.
+Provided as is, without warranty of completeness, compatibility or correct operation. Project code is available under the [Mozilla Public License 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.md) for the UrGLDrv adapter, GPU runtimes and other dependencies.
 
 Developed by Hamm Software | [www.hamm-software.com](https://www.hamm-software.com)

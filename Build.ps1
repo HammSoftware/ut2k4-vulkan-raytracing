@@ -15,11 +15,13 @@ try {
         & .\Packaging\bridge-deps.ps1
         & .\Packaging\deps.ps1
         & .\Packaging\dlss-deps.ps1
+        & .\Packaging\providers.ps1
     }
     if($Compile){
         if(!$FetchDependencies){
             & .\Packaging\bridge-deps.ps1 -VerifyOnly
             & .\Packaging\dlss-deps.ps1 -VerifyOnly
+            & .\Packaging\providers.ps1 -VerifyOnly
         }
         & .\Packaging\native.cmd
         if($LASTEXITCODE){throw 'Native Vulkan renderer compilation failed.'}

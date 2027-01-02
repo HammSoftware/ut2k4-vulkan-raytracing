@@ -13,7 +13,7 @@
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.magFilter=si.minFilter=VK_FILTER_LINEAR;
         VK_CHECK(d.CreateSampler(d.id,&si,nullptr,&sampler));
-        if(useDLSS){
+        if(useSR){
             // The same depth-only view provided to NGX. Do not require
             // linear filtering support on D32_SFLOAT_S8_UINT.
             si.magFilter=si.minFilter=VK_FILTER_NEAREST;
@@ -57,27 +57,27 @@
         return !draw.layers&&!draw.surface&&draw.ammo==AmmoMask::None&&draw.blend==0&&
                (material==0||(material==2&&draw.opaqueCoverage));
     }
-    static uint64_t pipelineKey(const Draw& draw,unsigned material,bool canvas=false,bool nativeMark=false){
+    static uint64_t pipelineKey(const Draw& draw,unsigned material,bool canvas=false,bool nativeMark=false,bool rigid=false){
         const bool water=(material&1u)&&(draw.surface&Draw::ReflectWater);
         const unsigned blend=water?2u:draw.blend==8?3u:draw.blend;
         const bool early=material&&draw.opaqueCoverage&&!water;
         return blend|(canvas<<4)|(nativeMark<<5)|((material!=0)<<6)|(early<<7)|
-               (simpleStyle(draw,material)<<8)|(draw.coverInstance<<9);
+               (simpleStyle(draw,material)<<8)|(draw.coverInstance<<9)|(rigid<<10);
     }
     unsigned drawMaterial(const Draw& draw) const {
         return (draw.environment&&d.opt.reflections?1u:0u)|(draw.relight&&d.opt.rtgi?2u:0u);
     }
-    VkPipeline selectPipeline(const Draw& draw,bool nativeMark=false){
+    VkPipeline selectPipeline(const Draw& draw,bool nativeMark=false,bool rigid=false){
         const auto* m=draw.current.column;
         const bool canvas=draw.ui&&!draw.target&&!draw.layers&&(draw.blend==2||draw.blend==6)&&
                           m[3]==0.f&&m[7]==0.f&&m[11]==0.f;
         const unsigned material=raySet?drawMaterial(draw):0u;
-        auto key=pipelineKey(draw,material,canvas,nativeMark);
+        auto key=pipelineKey(draw,material,canvas,nativeMark,rigid);
         auto& current=pipelines[key];
         if(current)return current;
         if((current=takeWarmPipeline(key)))return current;
         auto start=std::chrono::steady_clock::now();
-        current=createGraphics(draw,material,canvas,nativeMark);
+        current=createGraphics(draw,material,canvas,nativeMark,rigid);
         if(profilePipelines){
             double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
             ++syncPipelines;pipelineTime+=elapsed;peakPipeline=std::max(peakPipeline,elapsed);
@@ -85,7 +85,7 @@
         }
         return current;
     }
-    VkPipeline createGraphics(const Draw& draw,unsigned material,bool canvas=false,bool nativeMark=false){
+    VkPipeline createGraphics(const Draw& draw,unsigned material,bool canvas=false,bool nativeMark=false,bool rigid=false){
         // The fluid's original additive/opaque blend stays intact whenever
         // the hardware ray scene is unavailable, including profile changes.
         const bool water=(material&1u)&&(draw.surface&Draw::ReflectWater);
@@ -93,7 +93,12 @@
         VkPipeline current{};
         VkPipelineShaderStageCreateInfo stages[2]{};
         for(auto& stage:stages){stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;stage.pName="main";}
-        stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=draw.coverInstance?coverVert:vert;
+        const bool instancing=draw.coverInstance||rigid;
+        stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=instancing?coverVert:vert;
+        const VkBool32 rigidVertex=rigid;
+        const VkSpecializationMapEntry rigidEntry{0,0,sizeof(rigidVertex)};
+        const VkSpecializationInfo vsSpec{1,&rigidEntry,sizeof(rigidVertex),&rigidVertex};
+        if(instancing)stages[0].pSpecializationInfo=&vsSpec;
         stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=early?opaqueFrag:material?rayFrag:frag;
         VkSpecializationMapEntry entries[]={{3,0,4},{4,4,4},{5,8,4}};
         struct { unsigned canvas,nativeMark,simple; }
@@ -113,12 +118,18 @@
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         vi.vertexBindingDescriptionCount=uint32_t(std::size(vb));vi.pVertexBindingDescriptions=vb;
         vi.vertexAttributeDescriptionCount=uint32_t(sizeof(attribs)/sizeof(attribs[0]));vi.pVertexAttributeDescriptions=attribs;
-        VkVertexInputAttributeDescription instanced[14]{};
-        if(draw.coverInstance){
+        VkVertexInputAttributeDescription instanced[15]{};
+        if(instancing){
             vb[2].stride=sizeof(CoverStyle);
             for(unsigned k:{0u,1u,3u,9u})instanced[k]=attribs[k];
             instanced[2]={2,2,rgba,offsetof(CoverStyle,color)};
             instanced[8]={8,2,VK_FORMAT_R32_SFLOAT,offsetof(CoverStyle,alpha)};
+            if(rigid){
+                instanced[2]=attribs[2];
+                instanced[8]=attribs[8];
+            }
+            instanced[14]=attribs[4];
+            instanced[14].location=14;
             for(uint32_t k=0;k<4;++k){
                 instanced[4+k]={4+k,2,VK_FORMAT_R32G32B32A32_SFLOAT,uint32_t(offsetof(CoverStyle,current))+16*k};
                 instanced[10+k]={10+k,2,VK_FORMAT_R32G32B32A32_SFLOAT,uint32_t(offsetof(CoverStyle,previous))+16*k};

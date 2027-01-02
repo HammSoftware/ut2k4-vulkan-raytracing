@@ -7,6 +7,7 @@
         auto start=profiling?Tick::now():Tick::time_point{};
         VK_CHECK(d.WaitForFences(d.id,pendingSubmissions,fences,VK_TRUE,15'000'000'000ull));
         if(profiling)fenceTime+=Tick::now()-start;
+        d.times.collect(d,profiling);
         pendingSubmissions=0;
     }
     void begin(){
@@ -35,7 +36,7 @@
     }
     void prepare(HWND hwnd,bool early){
         StartupTimer startup;
-        useDLSS=d.opt.resolution!=Quality::Off;
+        useSR=d.opt.resolution!=Quality::Off;
         loader=LoadLibraryExW(L"vulkan-1.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         require(loader!=nullptr,"System Vulkan loader missing");
         d.gi=reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(loader,"vkGetInstanceProcAddr"));
@@ -44,19 +45,33 @@
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName="UT2K4 Vulkan";app.apiVersion=VK_API_VERSION_1_3;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ci.pApplicationInfo=&app;
-        const char* platform[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
-        if(hwnd||early){ci.enabledExtensionCount=2;ci.ppEnabledExtensionNames=platform;}
+        const char* platform[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+                                VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME};
+        if(hwnd||early){
+            uint32_t count=0;
+            auto enumerate=INST(EnumerateInstanceExtensionProperties);
+            if(enumerate&&enumerate(nullptr,&count,nullptr)==VK_SUCCESS&&count){
+                std::vector<VkExtensionProperties> exts(count);
+                if(enumerate(nullptr,&count,exts.data())==VK_SUCCESS)
+                    for(auto& ext:exts)if(!strcmp(ext.extensionName,platform[2]))colorSpaces=true;
+            }
+            ci.enabledExtensionCount=colorSpaces?3:2;ci.ppEnabledExtensionNames=platform;
+        }
         sr::Extensions instanceExt,deviceExt;
         startup.step("system loader");
-        discover=(useDLSS||GetFileAttributesW(L"nvngx_dlss.dll")!=INVALID_FILE_ATTRIBUTES)
+        discover=(useSR||GetFileAttributesW(L"nvngx_dlss.dll")!=INVALID_FILE_ATTRIBUTES)
             &&instanceExt.instance(ci,d.gi);
         startup.step("SR instance requirements");
-        if(useDLSS)require(discover,"DLSS instance extensions");
+
         sr::Extensions fgInstance,fgDevice;
         fgAvailable=discover&&GetFileAttributesW(L"nvngx_dlssg.dll")!=INVALID_FILE_ATTRIBUTES
             &&fgInstance.instance(ci,d.gi,true);
         startup.step("FG instance requirements");
-        VK_CHECK(INST(CreateInstance)(&ci,nullptr,&d.instance));
+        auto original=ci;
+        if(!sr.other.instance(ci)||INST(CreateInstance)(&ci,nullptr,&d.instance)!=VK_SUCCESS){
+            sr.other.xeReady=false;
+            VK_CHECK(INST(CreateInstance)(&original,nullptr,&d.instance));
+        }
         destroyInstance=INST(DestroyInstance);
         d.get=INST(GetDeviceProcAddr);
         if(hwnd)createWindowSurface(hwnd);
@@ -67,7 +82,7 @@
         int best=-1;
         for(auto gpu:adapters){
             VkPhysicalDeviceProperties props{};INST(GetPhysicalDeviceProperties)(gpu,&props);
-            if(props.apiVersion<VK_API_VERSION_1_3||(useDLSS&&props.vendorID!=0x10de))continue;
+            if(props.apiVersion<VK_API_VERSION_1_3)continue;
             uint32_t count=0;INST(GetPhysicalDeviceQueueFamilyProperties)(gpu,&count,nullptr);
             std::vector<VkQueueFamilyProperties> families(count);
             INST(GetPhysicalDeviceQueueFamilyProperties)(gpu,&count,families.data());
@@ -78,6 +93,8 @@
                 if(early&&!INST(GetPhysicalDeviceWin32PresentationSupportKHR)(gpu,f))continue;
                 if(window && (INST(GetPhysicalDeviceSurfaceSupportKHR)(gpu,f,window,&supported)!=VK_SUCCESS||!supported))continue;
                 best=rank;d.gpu=gpu;family=f;
+                d.times.bits=families[f].timestampValidBits;
+                d.times.period=props.limits.timestampPeriod;
             }
         }
         require(d.gpu!=VK_NULL_HANDLE,"No compatible Vulkan 1.3 adapter");
@@ -99,12 +116,20 @@
         const char* presentExt=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         if(window||early){dc.enabledExtensionCount=1;dc.ppEnabledExtensionNames=&presentExt;}
         capsMenu.vendor=props.vendorID;
+#ifdef UTVK_PROVIDER_PROBE
+        // Only in the standalone offscreen test executable.
+        if(const char* test=std::getenv("UTVK_PROVIDER_PROBE")){
+            if(!strcmp(test,"FSR"))capsMenu.vendor=menu::amdVendor;
+            if(!strcmp(test,"XeSS"))capsMenu.vendor=menu::intelVendor;
+        }
+#endif
+        sr.other.select(capsMenu.vendor,caps,v12);
         startup.step("instance and adapter");
-        discover=discover&&props.vendorID==menu::nvidiaVendor;
+        discover=discover&&capsMenu.vendor==menu::nvidiaVendor;
         background=discover&&early&&deviceExt.reserve(dc,d.instance,d.gpu,d.gi);
         discover=discover&&(background||deviceExt.device(dc,d.instance,d.gpu,d.gi));
         startup.step("SR device requirements");
-        if(useDLSS)require(discover,"DLSS device extensions");
+
         fgAvailable=discover&&fgAvailable&&(background||fgDevice.device(dc,d.instance,d.gpu,d.gi,true));
         startup.step("FG device requirements");
         rt::Features features;
@@ -118,7 +143,34 @@
         }else if(d.opt.rt()){
             log("Ray queries unavailable. Using screen space lighting.");d.opt.fallback();
         }
-        VK_CHECK(INST(CreateDevice)(d.gpu,&dc,nullptr,&d.id));
+        // Preserve the original feature chain for devices lacking XeSS requirements.
+        std::vector<const char*> fsrNames;
+        if(sr.other.ffxReady){
+            // FidelityFX 1.1.4 explicitly resolves the KHR alias, even with core Vulkan 1.3.
+            uint32_t count=0;
+            auto list=INST(EnumerateDeviceExtensionProperties);
+            sr.other.ffxReady=list(d.gpu,nullptr,&count,nullptr)==VK_SUCCESS;
+            std::vector<VkExtensionProperties> exts(count);
+            const char* needed=VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME;
+            sr.other.ffxReady=sr.other.ffxReady&&list(d.gpu,nullptr,&count,exts.data())==VK_SUCCESS
+                &&std::any_of(exts.begin(),exts.end(),[&](const auto& ext){return !strcmp(needed,ext.extensionName);});
+            if(sr.other.ffxReady)sr::Providers::extend(dc,fsrNames,&needed,1);
+        }
+        bool created=false;
+        if(sr.other.intel&&sr.other.xeReady){
+            auto info=dc;
+            const auto saved12=v12;const auto saved13=v13;const auto savedCaps=caps;
+            const auto savedAS=features.as;const auto savedQuery=features.query;
+            created=sr.other.device(d,info)&&INST(CreateDevice)(d.gpu,&info,nullptr,&d.id)==VK_SUCCESS;
+            if(!created){
+                sr.other.xeReady=false;
+                caps=savedCaps;v12=saved12;v13=saved13;features.as=savedAS;features.query=savedQuery;
+                log("XeSS device requirements unavailable, retaining native Vulkan");
+            }
+        }
+        if(!created)VK_CHECK(INST(CreateDevice)(d.gpu,&dc,nullptr,&d.id));
+        if(sr.other.ffxReady&&!d.get(d.id,"vkGetBufferMemoryRequirements2KHR"))sr.other.ffxReady=false;
+        discover=discover||sr.other.amd||sr.other.intel;
 #define LOAD(name) d.name=reinterpret_cast<PFN_vk##name>(d.get(d.id,"vk"#name));
         DEVICE_PROCS(LOAD)
 #undef LOAD
@@ -152,18 +204,52 @@
         StartupTimer startup;
         require(valid(target),"Invalid render size");
         d.width=target.width;d.height=target.height;
-        if(profile)pendingProfile.assign(profile,profile+std::strlen(profile));
+        // A feature query can take several seconds on a cold driver. Start
+        // it alongside WSI and graphics setup, never from a game frame. The
+        // worker only reads the adapter, device and final viewport dimensions.
+        std::future<unsigned> discovery;
+        if(background){
+            try{
+                discovery=std::async(std::launch::async,[this]{return discoverFeatures(fgAvailable,true);});
+            }catch(const std::exception& e){log("NGX worker unavailable: %s",e.what());}
+        }
         if(window)prepareSwapchain();
         startup.step("swapchain");
-        if(!background&&discover)capsMenu.features|=discoverFeatures(fgAvailable);
-        startup.step("synchronous discovery");
+        std::u16string saved;
+        if(profile)saved.assign(profile,profile+std::strlen(profile));
+        // Preserve the supported native lighting subset even when the
+        // installed runtime cannot restore the requested SR/FG combination.
+        const auto preset=menu::preference(saved,capsMenu);
+        if(preset.action==menu::Action::apply){
+            d.opt.rtgi=preset.settings.rtgi&&(capsMenu.features&menu::RTGI);
+            d.opt.rtao=preset.settings.rtao&&(capsMenu.features&menu::RTAO);
+            d.opt.reflections=preset.settings.reflections&&(capsMenu.features&menu::Reflections);
+            d.opt.bounces=preset.settings.bounces;
+        }
+        if(discover&&!discovery.valid())capsMenu.features|=discoverFeatures(fgAvailable,background);
         configure(d.opt);
-        // Native profiles, including disabling RT, need no NVIDIA features.
-        const bool deferred=background&&
-            menu::parse(std::u16string_view(pendingProfile),capsMenu).action==menu::Action::unavailable;
-        if(profile||window)startWarmup(deferred);
-        if(!deferred)restoreProfile();
+        if(profile||window)startWarmup();
         startup.step("render targets");
+        if(discovery.valid()){
+            try{capsMenu.features|=discovery.get();}
+            catch(const std::exception& e){log("NGX discovery unavailable: %s",e.what());}
+        }
+        if(!saved.empty()){
+            if(menu::parse(std::u16string_view(saved),capsMenu).action==menu::Action::apply)
+                log("Startup restored %s",control(saved,true).c_str());
+            else if(preset.action==menu::Action::apply){
+                auto reduced=preset;
+                reduced.settings=settings();
+                reduced.settings.sr=preset.settings.sr;
+                if(menu::supported(capsMenu,reduced.settings))
+                    log("Startup restored compatible modes %s",applyRequest(reduced,true).c_str());
+                else log("Saved scaling unavailable on current device, using native resolution");
+            }else log("Saved Vulkan options unavailable on current device");
+        }
+        // Keep all common pipelines and NGX creation on the loading side
+        // of the boundary. The first submitted world uses its final targets.
+        for(auto& worker:compilers)if(worker.valid())worker.wait();
+        startup.step("profile and pipelines ready");
     }
     unsigned discoverFeatures(bool fgAvailable,bool verify=false){
         unsigned features=sr.discover(d);
@@ -184,33 +270,9 @@
             sr.params->Get(NVSDK_NGX_Parameter_FrameGeneration_NeedsUpdatedDriver,&update);
             sr.params->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax,&maxFrames);
             log("NGX Frame Generation: available %d, status %x, update %d, max generated %u",fg,reason,update,maxFrames);
-            if(fg&&!update)features|=menu::NVIDIA2x|(maxFrames>=3?menu::NVIDIA4x:0);
+            if(fg&&!update)features|=menu::Frame2x|(maxFrames>=3?menu::Frame4x:0);
         }
         return features;
-    }
-    void restoreProfile(){
-        if(pendingProfile.empty())return;
-        auto profile=std::exchange(pendingProfile,{});
-        if(menu::parse(std::u16string_view(profile),capsMenu).action==menu::Action::apply)
-            log("Startup restored %s",control(profile,true).c_str());
-        else log("Saved Vulkan options unavailable on current device");
-    }
-    void pollStartup(bool wait){
-        // Let the first game image through before the SDK starts loading
-        // libraries. Never access a command pool, queue or HWND on the worker.
-        if(background&&(frames||wait)){
-            background=false;
-            try{
-                discovery=std::async(std::launch::async,[this]{return discoverFeatures(fgAvailable,true);});
-            }catch(const std::exception& e){
-                log("NGX worker unavailable: %s",e.what());
-                restoreProfile();
-            }
-        }
-        if(!discovery.valid()||(!wait&&discovery.wait_for(std::chrono::seconds(0))!=std::future_status::ready))return;
-        try{capsMenu.features|=discovery.get();}
-        catch(const std::exception& e){log("NGX discovery unavailable: %s",e.what());}
-        restoreProfile();
     }
     // The logical UE2 viewport can stay the same while Windows changes the
     // presentation surface. Keep resources, NGX, descriptors and settings alive.
@@ -260,6 +322,14 @@
         std::vector<VkSurfaceFormatKHR> formats(count);
         VK_CHECK(INST(GetPhysicalDeviceSurfaceFormatsKHR)(d.gpu,window,&count,formats.data()));
         VkFormat format=VK_FORMAT_UNDEFINED;
+        hdrCapable=false;
+        for(auto f:formats)if(colorSpaces&&f.colorSpace==VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT&&
+                              f.format==VK_FORMAT_R16G16B16A16_SFLOAT){
+            VkFormatProperties props{};INST(GetPhysicalDeviceFormatProperties)(d.gpu,f.format,&props);
+            constexpr auto needed=VK_FORMAT_FEATURE_BLIT_DST_BIT|VK_FORMAT_FEATURE_BLIT_SRC_BIT|
+                                  VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+            hdrCapable=(props.optimalTilingFeatures&needed)==needed;
+        }
         for(auto candidate:formats)if(candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR&&
             (candidate.format==VK_FORMAT_B8G8R8A8_UNORM||candidate.format==rgba)){
             VkFormatProperties props{};INST(GetPhysicalDeviceFormatProperties)(d.gpu,candidate.format,&props);
@@ -270,6 +340,16 @@
         sw.surface=window;sw.minImageCount=limits.minImageCount+1;
         if(limits.maxImageCount)sw.minImageCount=std::min(sw.minImageCount,limits.maxImageCount);
         sw.imageFormat=format;sw.imageColorSpace=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        hdrActive=d.opt.hdr&&hdrCapable;
+        if(hdrActive){
+            try{
+                displaySetup(true);
+                sw.imageFormat=VK_FORMAT_R16G16B16A16_SFLOAT;
+                sw.imageColorSpace=VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+            }catch(const std::exception& e){
+                hdrActive=false;log("HDR unavailable, continuing in SDR: %s",e.what());
+            }
+        }
         sw.imageExtent=actual;sw.imageArrayLayers=1;sw.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         sw.preTransform=limits.currentTransform;sw.compositeAlpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         sw.presentMode=VK_PRESENT_MODE_FIFO_KHR;sw.clipped=VK_TRUE;
@@ -296,10 +376,17 @@
             sw.minImageCount=limits.minImageCount;
             created=d.CreateSwapchainKHR(d.id,&sw,nullptr,&swap);
         }
+        if(hdrActive&&created!=VK_SUCCESS&&created!=VK_ERROR_OUT_OF_DATE_KHR&&created!=VK_ERROR_SURFACE_LOST_KHR){
+            sw.imageFormat=format;sw.imageColorSpace=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+            hdrActive=false;
+            created=d.CreateSwapchainKHR(d.id,&sw,nullptr,&swap);
+        }
         if(created==VK_ERROR_OUT_OF_DATE_KHR||created==VK_ERROR_SURFACE_LOST_KHR){
             lost=created==VK_ERROR_SURFACE_LOST_KHR;return false;
         }
         VK_CHECK(created);
+        if(!hdrActive&&d.opt.hdr){d.opt.hdr=false;log("HDR unavailable, using SDR");}
+        if(hdrActive)log("Presentation HDR scRGB 16F");
         VK_CHECK(d.GetSwapchainImagesKHR(d.id,swap,&count,nullptr));
         backbuffers.resize(count);ready.resize(count);
         VK_CHECK(d.GetSwapchainImagesKHR(d.id,swap,&count,backbuffers.data()));
@@ -315,26 +402,26 @@
 #undef INST
     void configure(Options opts){
         d.opt=opts;
-        useDLSS=opts.resolution!=Quality::Off;
+        useSR=opts.resolution!=Quality::Off;
         require(menu::supported(capsMenu,settings()),"Unsupported active settings");
         size={d.width,d.height,1};
-        if(useDLSS){
-            begin();require(sr.setup(d,cmd),"DLSS initialization failed");submit();
+        if(useSR){
+            begin();bool readySR=sr.setup(d,cmd);submit();require(readySR,"Temporal reconstruction initialization failed");
             if(opts.generation){
                 begin();
                 bool created=fg.setup(d,cmd,sr);
                 submit();
-                require(created,"NVIDIA Frame Generation initialization failed");
+                require(created,"Frame Generation initialization failed");
             }
             size=sr.low;
             require(surface(d,hudDepth,sr.full,depthFormat,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,zAspect)
                     &&surface(d,hudMotion,sr.full,motionFormat,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,colorAspect),"HUD targets");
         }
         constexpr auto input=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        require(surface(d,color,size,rgba,input|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,colorAspect)
+        require(surface(d,color,size,rgba,input|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_STORAGE_BIT,colorAspect)
             &&surface(d,z,size,depthFormat,input|VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,zAspect)
             &&surface(d,motion,size,motionFormat,input|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|
-                      (d.motionStorage&&useDLSS?VK_IMAGE_USAGE_STORAGE_BIT:0),colorAspect),"Render targets");
+                      (d.motionStorage&&useSR?VK_IMAGE_USAGE_STORAGE_BIT:0),colorAspect),"Render targets");
         setupPipeline();
         if(uploaded)bindAtlas();
     }

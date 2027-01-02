@@ -11,9 +11,15 @@ struct DeviceState
 
 var automated GUILabel Title, Status, HintLine;
 var automated GUISectionBackground NvidiaBox, RayBox;
+var automated GUISectionBackground PictureBox;
+var automated moCheckBox Bloom, Exposure, Cones, Graph, HDR;
+var int LookBits;
+var bool HasLook;
+var int HasHDR;
 var automated moComboBox Scaling, Generation, BounceCount;
 var automated moCheckBox Indirect, Occlusion, Reflections;
-var automated GUIButton Commit, Reload;
+var automated GUIButton Commit;
+var int DiscoveryChecks;
 var DeviceState Loaded;
 var bool bReady, bUpdating;
 
@@ -47,8 +53,12 @@ static function bool Supported(DeviceState S)
         return False;
     if (S.Bounces < 1 || S.Bounces > 4)
         return False;
-    // 0x10DE = 4318. NGX capability flags on other adapters are invalid.
-    if (S.Vendor != 4318 && (S.Features & 127) != 0)
+    // AMD and Intel support the four temporal modes and FSR 2x only.
+    if (S.Vendor == 4098 || S.Vendor == 32902)
+    {
+        if ((S.Features & 72) != 0) return False;
+    }
+    else if (S.Vendor != 4318 && (S.Features & 127) != 0)
         return False;
     if (S.SR < 0 || S.SR > 5 || (S.SR != 0 && (S.Features & (1 << (S.SR-1))) == 0))
         return False;
@@ -134,16 +144,71 @@ function InitComponent(GUIController MyController, GUIComponent MyOwner)
 function ShowPanel(bool bShow)
 {
     Super.ShowPanel(bShow);
+    KillTimer();
     if (bShow && Scaling != None && Scaling.MyComboBox != None)
+    {
         Populate();
+        // NVIDIA discovery can finish after the options page is opened.
+        if (bReady && Loaded.WireVersion==3 && Loaded.Vendor==4318 && (Loaded.Features & 31)==0)
+        {
+            DiscoveryChecks=40;
+            SetTimer(0.5, True);
+        }
+    }
+}
+
+event Timer()
+{
+    local DeviceState Current;
+    if (--DiscoveryChecks <= 0 || !bVisible || !bReady)
+    {
+        KillTimer();
+        return;
+    }
+    if (!bUpdating && Query(Current) && (Current.Features & 31)!=0)
+    {
+        KillTimer();
+        SyncDiscovery();
+    }
+}
+
+// Merge newly available scaling modes without discarding pending edits.
+function SyncDiscovery()
+{
+    local DeviceState Old, Draft;
+    local int Delta;
+    Old=Loaded;
+    Draft=Selection();
+    Delta=SelectedLook() ^ LookBits;
+    Populate();
+    if (!bReady) return;
+    bUpdating=True;
+    if (Draft.GI!=Old.GI) Indirect.Checked(Draft.GI==1);
+    if (Draft.AO!=Old.AO) Occlusion.Checked(Draft.AO==1);
+    if (Draft.Mirrors!=Old.Mirrors) Reflections.Checked(Draft.Mirrors==1);
+    if (Draft.Bounces!=Old.Bounces) BounceCount.SetComponentValue(string(Draft.Bounces),True);
+    if ((Delta & 1)!=0) Bloom.Checked(!bool(LookBits & 1));
+    if ((Delta & 2)!=0) Exposure.Checked(!bool(LookBits & 2));
+    if ((Delta & 4)!=0) Cones.Checked(!bool(LookBits & 4));
+    if ((Delta & 8)!=0) Graph.Checked(!bool(LookBits & 8));
+    if ((Delta & 16)!=0) HDR.Checked(!bool(LookBits & 16));
+    bUpdating=False;
+    Edited(None);
 }
 
 // The standard tab control explicitly focuses the first item even when
 // disabled. Give focus to a usable action whenever the first list is locked.
 event bool FocusFirst(GUIComponent Sender)
 {
-    if (Reload != None && (!bReady || (Loaded.Features & 31) == 0))
-        return Reload.FocusFirst(Sender);
+    if (!bReady) return False;
+    if ((Loaded.Features & 31)==0)
+    {
+        if ((Loaded.Features & 128)!=0) return Indirect.FocusFirst(Sender);
+        if ((Loaded.Features & 256)!=0) return Occlusion.FocusFirst(Sender);
+        if ((Loaded.Features & 512)!=0) return Reflections.FocusFirst(Sender);
+        if (HasLook) return Bloom.FocusFirst(Sender);
+        return False;
+    }
     return Super.FocusFirst(Sender);
 }
 
@@ -153,6 +218,71 @@ function SetAvailable(GUIComponent C, bool Enabled)
         EnableComponent(C);
     else
         DisableComponent(C);
+}
+
+static function bool ReadLook(string Reply, out int Mask, out int CanHDR)
+{
+    local array<string> Parts;
+    Mask=0;
+    CanHDR=0;
+    Reply=StripEnd(Reply);
+    Split(Reply," ",Parts);
+    if (Parts.Length!=3 || Parts[0]!="LOOK1" || (Parts[2]!="0" && Parts[2]!="1"))
+        return False;
+    Mask=int(Parts[1]);
+    if (Mask<0 || Mask>31 || Reply!=("LOOK1" @ Mask @ Parts[2]))
+    {
+        Mask=0;
+        return False;
+    }
+    CanHDR=int(Parts[2]);
+    return True;
+}
+
+function int SelectedLook()
+{
+    return int(Bloom.IsChecked()) + 2*int(Exposure.IsChecked()) + 4*int(Cones.IsChecked())
+           + 8*int(Graph.IsChecked()) + 16*int(HDR.IsChecked());
+}
+
+static function string NativeAA(int Vendor)
+{
+    if (Vendor == 4098) return "Native AA";
+    if (Vendor == 32902) return "XeSS Native AA";
+    if (Vendor == 4318) return "DLAA";
+    return "Native AA";
+}
+
+function ProviderLabels(int Vendor)
+{
+    local string Section, Resolution, Frames;
+    if (Vendor == 4098)
+    {
+        Section="AMD FidelityFX";
+        Resolution="FSR 3.1 / Native AA";
+        Frames="FSR Frame Generation";
+    }
+    else if (Vendor == 32902)
+    {
+        Section="Intel XeSS";
+        Resolution="XeSS / Native AA";
+        Frames="FSR Frame Generation";
+    }
+    else if (Vendor == 4318)
+    {
+        Section="NVIDIA DLSS";
+        Resolution="DLSS Super Resolution / DLAA";
+        Frames="NVIDIA Frame Generation";
+    }
+    else
+    {
+        Section="Temporal rendering";
+        Resolution="Super Resolution";
+        Frames="Frame Generation";
+    }
+    NvidiaBox.Caption=Section;
+    Scaling.SetCaption(Resolution);
+    Generation.SetCaption(Frames);
 }
 
 function Populate()
@@ -179,14 +309,28 @@ function Populate()
     else
         Status.Caption = "Active Vulkan settings";
     Loaded = S;
+    LookBits=0;
+    HasHDR=0;
+    HasLook=bReady && ReadLook(PlayerOwner().ConsoleCommand("VULKANMENU LOOK"),LookBits,HasHDR);
+    Bloom.Checked(bool(LookBits & 1));
+    Exposure.Checked(bool(LookBits & 2));
+    Cones.Checked(bool(LookBits & 4));
+    Graph.Checked(bool(LookBits & 8));
+    HDR.Checked(bool(LookBits & 16));
+    SetAvailable(Bloom,HasLook);
+    SetAvailable(Exposure,HasLook);
+    SetAvailable(Graph,HasLook);
+    SetAvailable(Cones,HasLook && S.GI==1);
+    SetAvailable(HDR,HasHDR==1);
 
+    ProviderLabels(S.Vendor);
     Scaling.ResetComponent();
     Scaling.AddItem("Off",,"0");
     if ((S.Features & 1) != 0)  Scaling.AddItem("Quality",,"1");
     if ((S.Features & 2) != 0)  Scaling.AddItem("Balanced",,"2");
     if ((S.Features & 4) != 0)  Scaling.AddItem("Performance",,"3");
     if ((S.Features & 8) != 0)  Scaling.AddItem("Ultra Performance",,"4");
-    if ((S.Features & 16) != 0) Scaling.AddItem("DLAA",,"5");
+    if ((S.Features & 16) != 0) Scaling.AddItem(NativeAA(S.Vendor),,"5");
     Scaling.SetComponentValue(S.SR,True);
     Generation.ResetComponent();
     Generation.AddItem("Off",,"0");
@@ -239,7 +383,8 @@ function Edited(GUIComponent Sender)
     }
     SetAvailable(Generation,S.SR != 0 && (S.Features & 96) != 0);
     SetAvailable(BounceCount,S.WireVersion == 3 && S.Mirrors == 1);
-    SetAvailable(Commit,Supported(S) && Values(S) != Values(Loaded));
+    SetAvailable(Cones,HasLook && S.GI==1);
+    SetAvailable(Commit,Supported(S) && (Values(S)!=Values(Loaded) || (HasLook && SelectedLook()!=LookBits)));
 }
 
 function ResetClicked()
@@ -253,6 +398,11 @@ function ResetClicked()
     Indirect.Checked(False);
     Occlusion.Checked(False);
     Reflections.Checked(bool(Loaded.Features & 512));
+    Bloom.Checked(False);
+    Exposure.Checked(False);
+    Cones.Checked(False);
+    Graph.Checked(False);
+    HDR.Checked(False);
     bUpdating = False;
     Edited(None);
 }
@@ -260,28 +410,39 @@ function ResetClicked()
 function bool Clicked(GUIComponent Sender)
 {
     local DeviceState Before, Wanted;
+    local int WantedLook, CurrentLook;
+    local int CanHDR;
     local string Reply;
-    if (Sender == Reload)
-    {
-        Populate();
-        return True;
-    }
     if (!bReady || Sender != Commit)
         return False;
+    if ((Loaded.Features & 31)==0 && Query(Before) && (Before.Features & 31)!=0)
+        SyncDiscovery();
     Wanted = Selection();
+    WantedLook=SelectedLook();
     if (!Query(Before) || Before.WireVersion != Loaded.WireVersion
         || Before.Vendor != Loaded.Vendor || Before.Features != Loaded.Features
-        || Values(Before) != Values(Loaded) || !Supported(Wanted))
+        || Values(Before) != Values(Loaded) || !Supported(Wanted)
+        || (HasLook && (!ReadLook(PlayerOwner().ConsoleCommand("VULKANMENU LOOK"),CurrentLook,CanHDR)
+            || CurrentLook!=LookBits || CanHDR!=HasHDR)))
     {
         Populate();
         Status.Caption = "Driver settings changed. Review your selection.";
         return True;
     }
-    if (Values(Wanted) == Values(Before))
-        return True;
-    Reply = StripEnd(PlayerOwner().ConsoleCommand("VULKANMENU APPLY" @ Wanted.WireVersion @ Values(Wanted)));
+    Reply="VKM" $ Wanted.WireVersion @ "OK";
+    if (Values(Wanted)!=Values(Before))
+        Reply = StripEnd(PlayerOwner().ConsoleCommand("VULKANMENU APPLY" @ Wanted.WireVersion @ Values(Wanted)));
+    if (Reply==("VKM" $ Wanted.WireVersion @ "OK") && HasLook && WantedLook!=LookBits)
+    {
+        if (StripEnd(PlayerOwner().ConsoleCommand("VULKANMENU LOOK" @ WantedLook))!="LOOK1 OK")
+        {
+            Populate();
+            Status.Caption="Display effects could not be saved. Check the active settings.";
+            return True;
+        }
+    }
     Populate();
-    if (Reply == ("VKM" $ Wanted.WireVersion @ "OK") && bReady && Values(Loaded) == Values(Wanted))
+    if (Reply == ("VKM" $ Wanted.WireVersion @ "OK") && bReady && Values(Loaded) == Values(Wanted) && LookBits==WantedLook)
         Status.Caption = "Settings applied.";
     else
         Status.Caption = "The renderer did not confirm these settings.";
@@ -293,10 +454,10 @@ defaultproperties
     PanelCaption="Vulkan"
     Begin Object Class=GUISectionBackground Name=NvidiaSection
         Caption="NVIDIA DLSS"
-        WinTop=0.200
-        WinLeft=0.102
-        WinWidth=0.796
-        WinHeight=0.203
+        WinTop=0.166
+        WinLeft=0.052
+        WinWidth=0.896
+        WinHeight=0.207
         RenderWeight=0.01
         OnPreDraw=NvidiaSection.InternalPreDraw
     End Object
@@ -304,21 +465,112 @@ defaultproperties
 
     Begin Object Class=GUISectionBackground Name=RaySection
         Caption="Ray Tracing"
-        WinTop=0.419
-        WinLeft=0.102
-        WinWidth=0.796
-        WinHeight=0.351
+        WinTop=0.396
+        WinLeft=0.052
+        WinWidth=0.437
+        WinHeight=0.362
         RenderWeight=0.01
         OnPreDraw=RaySection.InternalPreDraw
     End Object
     RayBox=GUISectionBackground'VulkanMenu.VulkanPanel.RaySection'
+
+    Begin Object Class=GUISectionBackground Name=PictureSection
+        Caption="Display"
+        WinTop=0.396
+        WinLeft=0.511
+        WinWidth=0.437
+        WinHeight=0.362
+        RenderWeight=0.01
+        OnPreDraw=PictureSection.InternalPreDraw
+    End Object
+    PictureBox=GUISectionBackground'VulkanMenu.VulkanPanel.PictureSection'
+
+    Begin Object Class=moCheckBox Name=BloomControl
+        Caption="Soft bloom"
+        CaptionWidth=0.79
+        Hint="Add a subtle halo around bright surfaces and lights."
+        WinTop=0.442
+        WinLeft=0.545
+        WinWidth=0.37
+        WinHeight=0.053
+        bBoundToParent=True
+        bScaleToParent=True
+        TabOrder=7
+        OnCreateComponent=BloomControl.InternalOnCreateComponent
+        OnChange=VulkanPanel.Edited
+    End Object
+    Bloom=moCheckBox'VulkanMenu.VulkanPanel.BloomControl'
+
+    Begin Object Class=moCheckBox Name=ExposureControl
+        Caption="Auto exposure"
+        CaptionWidth=0.79
+        Hint="Gently adapt to bright streets and dark rooms. Your HUD keeps its original brightness."
+        WinTop=0.502
+        WinLeft=0.545
+        WinWidth=0.37
+        WinHeight=0.053
+        bBoundToParent=True
+        bScaleToParent=True
+        TabOrder=8
+        OnCreateComponent=ExposureControl.InternalOnCreateComponent
+        OnChange=VulkanPanel.Edited
+    End Object
+    Exposure=moCheckBox'VulkanMenu.VulkanPanel.ExposureControl'
+
+    Begin Object Class=moCheckBox Name=HDRControl
+        Caption="HDR output"
+        CaptionWidth=0.79
+        Hint="Use 16-bit scRGB on compatible displays. Enable HDR in Windows first."
+        WinTop=0.562
+        WinLeft=0.545
+        WinWidth=0.37
+        WinHeight=0.053
+        bBoundToParent=True
+        bScaleToParent=True
+        TabOrder=9
+        OnCreateComponent=HDRControl.InternalOnCreateComponent
+        OnChange=VulkanPanel.Edited
+    End Object
+    HDR=moCheckBox'VulkanMenu.VulkanPanel.HDRControl'
+
+    Begin Object Class=moCheckBox Name=GraphControl
+        Caption="Frame time graph"
+        CaptionWidth=0.79
+        Hint="Game frame time in teal and GPU time in gold. The grid marks 17, 33 and 50 milliseconds."
+        WinTop=0.622
+        WinLeft=0.545
+        WinWidth=0.37
+        WinHeight=0.053
+        bBoundToParent=True
+        bScaleToParent=True
+        TabOrder=10
+        OnCreateComponent=GraphControl.InternalOnCreateComponent
+        OnChange=VulkanPanel.Edited
+    End Object
+    Graph=moCheckBox'VulkanMenu.VulkanPanel.GraphControl'
+
+    Begin Object Class=moCheckBox Name=ConesControl
+        Caption="Light shafts"
+        CaptionWidth=0.79
+        Hint="Add volumetric light to spotlights when RTGI is enabled."
+        WinTop=0.682
+        WinLeft=0.084
+        WinWidth=0.37
+        WinHeight=0.053
+        bBoundToParent=True
+        bScaleToParent=True
+        TabOrder=11
+        OnCreateComponent=ConesControl.InternalOnCreateComponent
+        OnChange=VulkanPanel.Edited
+    End Object
+    Cones=moCheckBox'VulkanMenu.VulkanPanel.ConesControl'
 
     Begin Object Class=GUILabel Name=TitleControl
         Caption="Vulkan"
         TextFont="UT2HeaderFont"
         TextColor=(R=255,G=219,B=106,A=255)
         TextAlign=TXTA_Center
-        WinTop=0.025
+        WinTop=0.007
         WinLeft=0.065
         WinWidth=0.87
         WinHeight=0.082
@@ -332,7 +584,7 @@ defaultproperties
         TextColor=(R=240,G=245,B=255,A=255)
         TextAlign=TXTA_Center
         bMultiLine=True
-        WinTop=0.107
+        WinTop=0.079
         WinLeft=0.065
         WinWidth=0.87
         WinHeight=0.082
@@ -344,8 +596,8 @@ defaultproperties
     Begin Object Class=moComboBox Name=ScalingControl
         Caption="DLSS Super Resolution / DLAA"
         CaptionWidth=0.56
-        Hint="DLAA runs at native resolution. DLSS upscales a lower-resolution image."
-        WinTop=0.248
+        Hint="Choose a lower render resolution or anti-aliasing at native resolution."
+        WinTop=0.213
         WinLeft=0.155
         WinWidth=0.69
         WinHeight=0.063
@@ -360,8 +612,8 @@ defaultproperties
     Begin Object Class=moComboBox Name=GenerationControl
         Caption="NVIDIA Frame Generation"
         CaptionWidth=0.56
-        Hint="Select a DLSS mode or DLAA first. Available multipliers depend on your GPU and driver."
-        WinTop=0.327
+        Hint="Select a temporal mode first. Available multipliers depend on your GPU and driver."
+        WinTop=0.292
         WinLeft=0.155
         WinWidth=0.69
         WinHeight=0.063
@@ -374,13 +626,13 @@ defaultproperties
     Generation=moComboBox'VulkanMenu.VulkanPanel.GenerationControl'
 
     Begin Object Class=moCheckBox Name=IndirectControl
-        Caption="Global Illumination (RTGI)"
+        Caption="Indirect light (RTGI)"
         CaptionWidth=0.80
         Hint="Replace baked lighting on supported surfaces with real-time lights, traced shadows and one diffuse bounce."
-        WinTop=0.468
-        WinLeft=0.155
-        WinWidth=0.69
-        WinHeight=0.063
+        WinTop=0.442
+        WinLeft=0.084
+        WinWidth=0.37
+        WinHeight=0.053
         bBoundToParent=True
         bScaleToParent=True
         TabOrder=3
@@ -390,13 +642,13 @@ defaultproperties
     Indirect=moCheckBox'VulkanMenu.VulkanPanel.IndirectControl'
 
     Begin Object Class=moCheckBox Name=OcclusionControl
-        Caption="Ambient Occlusion (RTAO)"
+        Caption="Contact shadows (RTAO)"
         CaptionWidth=0.80
         Hint="Use ray tracing to shade surfaces where objects meet."
-        WinTop=0.544
-        WinLeft=0.155
-        WinWidth=0.69
-        WinHeight=0.063
+        WinTop=0.502
+        WinLeft=0.084
+        WinWidth=0.37
+        WinHeight=0.053
         bBoundToParent=True
         bScaleToParent=True
         TabOrder=4
@@ -406,13 +658,13 @@ defaultproperties
     Occlusion=moCheckBox'VulkanMenu.VulkanPanel.OcclusionControl'
 
     Begin Object Class=moCheckBox Name=ReflectionsControl
-        Caption="Ray-traced reflections"
+        Caption="Reflections"
         CaptionWidth=0.80
         Hint="Trace mirrors and environment reflections on supported materials. Works independently of RTGI and RTAO."
-        WinTop=0.620
-        WinLeft=0.155
-        WinWidth=0.69
-        WinHeight=0.063
+        WinTop=0.562
+        WinLeft=0.084
+        WinWidth=0.37
+        WinHeight=0.053
         bBoundToParent=True
         bScaleToParent=True
         TabOrder=5
@@ -422,13 +674,13 @@ defaultproperties
     Reflections=moCheckBox'VulkanMenu.VulkanPanel.ReflectionsControl'
 
     Begin Object Class=moComboBox Name=BounceControl
-        Caption="Reflection bounces"
+        Caption="Bounces"
         CaptionWidth=0.56
         Hint="One bounce shows the first reflection. More bounces show reflections inside reflections and can reduce frame rate."
-        WinTop=0.696
-        WinLeft=0.155
-        WinWidth=0.69
-        WinHeight=0.063
+        WinTop=0.622
+        WinLeft=0.084
+        WinWidth=0.37
+        WinHeight=0.053
         bBoundToParent=True
         bScaleToParent=True
         TabOrder=6
@@ -438,7 +690,7 @@ defaultproperties
     BounceCount=moComboBox'VulkanMenu.VulkanPanel.BounceControl'
 
     Begin Object Class=GUILabel Name=HintLineControl
-        Caption="Available options depend on your graphics card and driver."
+        Caption="Light shafts require RTGI. HDR requires a compatible display."
         TextAlign=TXTA_Center
         TextColor=(R=190,G=214,B=244,A=255)
         bMultiLine=True
@@ -451,31 +703,16 @@ defaultproperties
     End Object
     HintLine=GUILabel'VulkanMenu.VulkanPanel.HintLineControl'
 
-    Begin Object Class=GUIButton Name=ReloadControl
-        Caption="Refresh"
-        Hint="Reload current settings from the renderer."
-        WinTop=0.845
-        WinLeft=0.24
-        WinWidth=0.245
-        WinHeight=0.069
-        bBoundToParent=True
-        bScaleToParent=True
-        TabOrder=0
-        OnClick=VulkanPanel.Clicked
-        OnKeyEvent=ReloadControl.InternalOnKeyEvent
-    End Object
-    Reload=GUIButton'VulkanMenu.VulkanPanel.ReloadControl'
-
     Begin Object Class=GUIButton Name=CommitControl
         Caption="Apply"
         Hint="Apply your changes and verify the active settings."
         WinTop=0.845
-        WinLeft=0.515
+        WinLeft=0.3775
         WinWidth=0.245
         WinHeight=0.069
         bBoundToParent=True
         bScaleToParent=True
-        TabOrder=7
+        TabOrder=12
         OnClick=VulkanPanel.Clicked
         OnKeyEvent=CommitControl.InternalOnKeyEvent
     End Object

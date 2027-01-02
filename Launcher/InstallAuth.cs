@@ -8,6 +8,16 @@ using UTLocalInstall;
 
 namespace Hamm {
     internal sealed partial class LocalInstall {
+        static void AssertProvider(string name,string hash) {
+            switch(name) {
+                case "amd_fidelityfx_vk.dll": if(hash=="A1624CC4238FEF046F30C4D80CE3F47BE63FC5F5373F49E3EE9EDB9960F54C78")return; break;
+                case "libxess.dll": if(hash=="251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7")return; break;
+                case "AMD-FSR-LICENSE.txt": if(hash=="82CF74FC23885107C7F69249AC3F1DAC55898FF68320EB2C753984CAE6B2D78A")return; break;
+                case "Intel-XeSS-LICENSE.txt": if(hash=="784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF")return; break;
+                case "Intel-XeSS-Third-Party.txt": if(hash=="E8D8899DBFC4DE0E8CA25560BE9358E03C1405D7C956D20A1838C3C709B9B51C")return; break;
+            }
+            throw new InvalidDataException("Unexpected AMD or Intel runtime file. "+name);
+        }
         static void AssertAsset(Lease file,string hash,bool dlss) {
             if(file.Length==0)throw new InvalidDataException("Empty package file. "+file.Name);
             if(!dlss)return;

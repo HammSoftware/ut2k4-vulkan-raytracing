@@ -105,27 +105,27 @@ def check_layout(main, controls):
     client = RECT()
     if not user.GetClientRect(main, c.byref(client)):
         raise c.WinError(c.get_last_error())
-    # Compare in the layout's 900 x 620 units. Child rectangles may round
+    # Compare in the layout's 900 x 692 units. Child rectangles may round
     # independently when the test machine uses fractional DPI scaling.
     expected = [
         ('Check for updates', 574, 28, 186, 40), ('About', 772, 28, 97, 40),
         ('Patch info', 711, 84, 158, 30), ('Browse…', 711, 120, 158, 46)]
-    for y in (219, 335, 451):
+    for y in (213, 318, 423, 528):
         expected.extend([('Install', 554, y, 137, 43), ('Uninstall', 703, y, 146, 43)])
-    expected.extend([('Launch Lab', 410, 451, 132, 43),
-                     ('Refresh', 505, 550, 99, 43), ('View log', 615, 550, 99, 43),
-                     ('Launch game', 726, 550, 143, 43)])
+    expected.extend([('Launch Lab', 410, 528, 132, 43),
+                     ('Refresh', 505, 622, 99, 43), ('View log', 615, 622, 99, 43),
+                     ('Launch game', 726, 622, 143, 43)])
     actual = []
     for h, text, cls in controls:
         if '.BUTTON.' in cls.upper():
             r = rect(h)
             user.MapWindowPoints(None, main, c.byref(r), 2)
-            y = 620*r.top/client.bottom
-            if ((text in ('Update', 'Install…') and abs(y-219) <= 4) or
-                    (text == 'Upgrade' and abs(y-451) <= 4)):
+            y = 692*r.top/client.bottom
+            if ((text in ('Update', 'Install…') and abs(y-213) <= 4) or
+                    (text == 'Upgrade' and abs(y-528) <= 4)):
                 text = 'Install'
             actual.append((text, 900*r.left/client.right, y,
-                           900*(r.right-r.left)/client.right, 620*(r.bottom-r.top)/client.bottom))
+                           900*(r.right-r.left)/client.right, 692*(r.bottom-r.top)/client.bottom))
     if len(actual) != len(expected):
         raise RuntimeError(f'Expected {len(expected)} buttons, found {len(actual)}')
     for found, wanted in zip(sorted(actual), sorted(expected)):

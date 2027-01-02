@@ -18,7 +18,7 @@ python.exe -B Packaging/pack.py --check-metadata
 python.exe -B Packaging/pack.py --verify-only
 ```
 
-`-FetchDependencies` retrieves pinned UrGLDrv sources, Vulkan headers, glslang and NVIDIA DLSS SDK files. Omit it when these dependencies are present. Running `.\Build.ps1` without switches repackages existing binaries. Use `-OutDirectory` for a fresh destination if the output contains unmanaged files.
+`-FetchDependencies` retrieves pinned UrGLDrv sources, Vulkan headers, glslang, NVIDIA DLSS, AMD FidelityFX SDK 1.1.4 and Intel XeSS SDK 3.0.2 files. Omit it when these dependencies are present. Running `.\Build.ps1` without switches repackages existing binaries. Use `-OutDirectory` for a fresh destination if the output contains unmanaged files.
 
 The default outputs are `Dist\Vulkan for UT2K4\` and `Dist\Vulkan-for-UT2K4-v0.1.0-Win64.zip` for version 0.1.0. The packer checks the directory and ZIP against the original inputs. `Driver\Bridge-source.zip` contains project sources, build scripts, tests and selected UrGLDrv files. Review [LICENSE](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) before distribution.
 

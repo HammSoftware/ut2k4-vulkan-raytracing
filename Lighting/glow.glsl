@@ -5,9 +5,9 @@ bool molten(vec4 s){
     return hasHeat()&&abs(s.a-1./255.)<.5/255.&&s.r>max(s.b,s.g)*1.3;
 }
 vec3 hot(vec4 s){
-    if(molten(s))return s.rgb*smoothstep(.12,.85,s.r);
-    if((options&4u)==0u)return vec3(0.);
-    return s.rgb*smoothstep(.64,1.,max(max(s.r,s.g),s.b));
+    if(molten(s))return s.rgb*smoothstep(.12,.85,s.r)*.36;
+    if(!hasBloom())return vec3(0.);
+    return s.rgb*smoothstep(.64,1.,max(max(s.r,s.g),s.b))*.17;
 }
 void glow(ivec2 p,inout vec4 raw,inout vec3 base){
     vec3 sum=hot(raw)*.12;
@@ -28,7 +28,7 @@ void glow(ivec2 p,inout vec4 raw,inout vec3 base){
         base=max(base,raw.rgb);
         raw.a=1.;
     }
-    base+=sum*(1.-base)*.36;
+    base+=sum*(1.-base);
 }
 
 float healthDepth(ivec2 p){

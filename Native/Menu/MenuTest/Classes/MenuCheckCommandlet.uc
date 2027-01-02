@@ -18,6 +18,13 @@ event int Main(string Parms)
 {
     local VulkanPanel.DeviceState S;
     local MirrorPoses P;
+    local int Mask, CanHDR;
+    Expect(class'VulkanPanel'.static.ReadLook("LOOK1 31 1",Mask,CanHDR) && Mask==31 && CanHDR==1, "all display controls");
+    Expect(class'VulkanPanel'.static.ReadLook("LOOK1 0 0",Mask,CanHDR) && Mask==0 && CanHDR==0, "SDR defaults");
+    Expect(!class'VulkanPanel'.static.ReadLook("LOOK1 32 0",Mask,CanHDR), "unknown display control");
+    Expect(!class'VulkanPanel'.static.ReadLook("LOOK1 05 0",Mask,CanHDR), "noncanonical display control");
+    Expect(!class'VulkanPanel'.static.ReadLook("LOOK1 2 2",Mask,CanHDR), "invalid HDR capability");
+    Expect(!class'VulkanPanel'.static.ReadLook("VKM1 INVALID",Mask,CanHDR), "legacy driver");
     P=new(None) class'MirrorPoses';
     P.BeginPulses();
     Expect(P.PulseAge('HitA',10.)==0., "first light");
@@ -68,7 +75,13 @@ event int Main(string Parms)
     Expect(class'VulkanPanel'.static.ParseStatus("VKM1 4318 0 0 0 0 0",S), "no features");
     Expect(!class'VulkanPanel'.static.ParseStatus("VKM1 4098 64 0 4 0 0",S), "non NVIDIA 4x");
     Expect(!class'VulkanPanel'.static.ParseStatus("VKM1 4318 33 0 2 0 0",S), "no FG without DLSS");
-    Expect(!class'VulkanPanel'.static.ParseStatus("VKM1 4098 1 1 0 0 0",S), "non NVIDIA SR");
+    Expect(class'VulkanPanel'.static.ParseStatus("VKM3 4098 951 5 2 1 1 1 3",S), "AMD FSR Native AA and FG");
+    Expect(class'VulkanPanel'.static.ParseStatus("VKM3 32902 55 2 2 0 0 0 2",S), "Intel XeSS and FSR FG");
+    Expect(!class'VulkanPanel'.static.ParseStatus("VKM3 32902 65 1 4 0 0 0 2",S), "no Intel 4x");
+    Expect(!class'VulkanPanel'.static.ParseStatus("VKM3 12345 1 1 0 0 0 0 2",S), "unknown adapter SR");
+    Expect(class'VulkanPanel'.static.NativeAA(4098)=="Native AA", "AMD label");
+    Expect(class'VulkanPanel'.static.NativeAA(32902)=="XeSS Native AA", "Intel label");
+    Expect(class'VulkanPanel'.static.NativeAA(4318)=="DLAA", "NVIDIA label");
     Expect(!class'VulkanPanel'.static.ParseStatus("VKM1 4318 32 0 4 0 0",S), "4x on 2x-only device");
     Expect(!class'VulkanPanel'.static.ParseStatus("VKM1 4318 127 0 3 0 0",S), "unknown FG mode");
     Expect(!class'VulkanPanel'.static.ParseStatus("VKM1 4318 15 5 0 0 0",S), "DLAA unavailable");

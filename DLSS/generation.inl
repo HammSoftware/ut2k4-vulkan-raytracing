@@ -5,12 +5,14 @@ namespace sr {
 struct Generator {
     NVSDK_NGX_Parameter* params{};
     NVSDK_NGX_Handle* feature{};
+    Providers* provider{};
     Surface output;
     unsigned generated=0;
     Transform previous{};
     bool history=false;
     void clear(Device& d){
         std::lock_guard<std::mutex> guard(apiLock);
+        if(provider)provider->clearFG();
         if(feature){
             log("NGX Frame Generation: %u interpolated frames",generated);
             NVSDK_NGX_VULKAN_ReleaseFeature(feature);
@@ -22,10 +24,14 @@ struct Generator {
         *this=Generator{};
     }
     bool setup(Device& d,VkCommandBuffer cmd,State& sr){
-        if(!surface(d,output,sr.full,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|
+        if(!surface(d,output,sr.full,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
                     VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT))return false;
         std::lock_guard<std::mutex> guard(apiLock);
+        if(sr.other.amd||sr.other.intel){
+            provider=&sr.other;
+            return d.opt.generation==2&&provider->createFG(d,sr.full,sr.low);
+        }
         if(!sr.ok(NVSDK_NGX_VULKAN_GetCapabilityParameters(&params),"FG parameters")||!params)return false;
         NVSDK_NGX_DLSSG_Create_Params cp{sr.full.width,sr.full.height,VK_FORMAT_R8G8B8A8_UNORM,
                                         sr.low.width,sr.low.height,false};
@@ -42,6 +48,10 @@ struct Generator {
     }
     bool evaluate(Device& d,VkCommandBuffer cmd,State& sr,const RayScene& scene,
                   Surface& depth,Surface& motion,unsigned index,bool reset){
+        if(provider){
+            history=provider->interpolate(cmd,sr.output,depth,motion,output,sr.full,sr.low,sr.x,sr.y,scene,reset);
+            return history;
+        }
         auto resource=[](Surface& a,VkFormat format,VkExtent3D size,VkImageAspectFlags mask,bool write){
             return NVSDK_NGX_Create_ImageView_Resource_VK(a.view,a.img,{mask,0,1,0,1},format,size.width,size.height,write);
         };

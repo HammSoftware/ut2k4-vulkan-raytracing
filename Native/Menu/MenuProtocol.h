@@ -9,12 +9,17 @@ namespace utvk::menu {
 
 enum Feature : std::uint32_t {
     Quality = 1u, Balanced = 2u, Performance = 4u, UltraPerformance = 8u,
-    DLAA = 16u, NVIDIA2x = 32u, NVIDIA4x = 64u, RTGI = 128u, RTAO = 256u,
+    DLAA = 16u, Frame2x = 32u, Frame4x = 64u, RTGI = 128u, RTAO = 256u,
     Reflections = 512u
 };
-inline constexpr std::uint32_t nvidiaVendor = 0x10de;
+inline constexpr std::uint32_t nvidiaVendor = 0x10de, amdVendor=0x1002, intelVendor=0x8086;
 inline constexpr std::uint32_t nvidiaFeatures = Quality | Balanced | Performance |
-                                                UltraPerformance | DLAA | NVIDIA2x | NVIDIA4x;
+                                                UltraPerformance | DLAA | Frame2x | Frame4x;
+inline constexpr std::uint32_t portableFeatures=Quality|Balanced|Performance|DLAA|Frame2x;
+constexpr std::uint32_t scalingMask(std::uint32_t vendor) noexcept {
+    return vendor==nvidiaVendor ? nvidiaFeatures :
+        (vendor==amdVendor || vendor==intelVendor) ? portableFeatures : 0;
+}
 inline constexpr std::uint32_t legacyFeatures = nvidiaFeatures | RTGI | RTAO;
 inline constexpr std::uint32_t knownFeatures = legacyFeatures | Reflections;
 
@@ -25,7 +30,7 @@ struct Capabilities {
     std::uint32_t features = 0;
     constexpr bool valid() const noexcept {
         return vendor != 0 && vendor <= 65535 && !(features & ~knownFeatures)
-            && (vendor == nvidiaVendor || !(features & nvidiaFeatures));
+            && !(features & nvidiaFeatures & ~scalingMask(vendor));
     }
 };
 
@@ -47,8 +52,8 @@ constexpr bool supported(Capabilities caps, Settings s) noexcept {
     const auto sr = static_cast<unsigned>(s.sr);
     if (sr > 5 || (sr && !(caps.features & (1u << (sr-1))))) return false;
     if (!sr && s.fg != FG::off) return false;
-    if (s.fg != FG::off && !(s.fg==FG::x2 && (caps.features & NVIDIA2x))
-                         && !(s.fg==FG::x4 && (caps.features & NVIDIA4x))) return false;
+    if (s.fg != FG::off && !(s.fg==FG::x2 && (caps.features & Frame2x))
+                         && !(s.fg==FG::x4 && (caps.features & Frame4x))) return false;
     return (!s.rtgi || (caps.features & RTGI)) && (!s.rtao || (caps.features & RTAO))
         && (!s.reflections || (caps.features & Reflections));
 }
@@ -113,6 +118,14 @@ constexpr Request parse(std::wstring_view line, Capabilities caps) noexcept {
 }
 constexpr Request parse(std::u16string_view line, Capabilities caps) noexcept {
     return detail::parse(line,caps);
+}
+
+// Decode a saved request using the union of all known modes. This is
+// independent of the current adapter and cannot authorize a live request.
+constexpr Request preference(std::u16string_view command,Capabilities actual) noexcept {
+    auto request=parse(command,{nvidiaVendor,knownFeatures});
+    if(request.version==1)request.settings.reflections=(actual.features & Reflections)!=0;
+    return request;
 }
 
 // Call only after querying current adapter capabilities and active settings.
