@@ -1,14 +1,32 @@
 # Vulkan for UT2K4
 
-**A native Vulkan 1.3 renderer for Unreal Tournament 2004 on Windows.** See the room behind you in a mirror, light from lava on the wall beside it, and softer shadows where objects meet. The driver runs inside UT2004 and adds a Vulkan tab to the game's settings.
+**A native Vulkan 1.3 renderer for Unreal Tournament 2004 on Windows, Linux and macOS.** See the room behind you in a mirror, light from lava on the wall beside it, and softer shadows where objects meet. The driver runs inside UT2004 and adds a Vulkan tab to the game's settings.
 
-[**Download 0.1.4**](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.1.4/Vulkan-for-UT2K4-v0.1.4-Win64.zip) · [**Compare 15 effects**](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) · [Requirements](#requirements) · [Installation](#install-and-start) · [Original maps](#original-maps)
+## Download 0.2.0
+
+Choose the package for your operating system. All three builds target [OldUnreal UT2004 patch 3374 RC3](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3).
+
+| Platform | Download | Setup |
+| --- | --- | --- |
+| Windows x64 | [Windows ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Win64.zip) | [Windows installer](#install-and-start) |
+| Linux x86_64 | [Linux ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Linux-x86_64.zip) | [English](Packaging/Unix/Linux/START-HERE.txt) / [Deutsch](Packaging/Unix/Linux/ANLEITUNG.txt) |
+| macOS Intel and Apple Silicon | [Mac ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-macOS-Universal.zip) | [English](Packaging/Unix/macOS/START-HERE.txt) / [Deutsch](Packaging/Unix/macOS/ANLEITUNG.txt) |
+
+Linux and macOS are **experimental** manual packages. Open START-HERE.txt or ANLEITUNG.txt for installation, updates and removal. Linux needs Vulkan 1.3. Mac needs macOS 12 or later and Metal. The Mac archive includes MoltenVK. OldUnreal checks the publisher of plug-ins, so the Mac guide uses a separately signed local development copy. That copy does not retain the publisher signature or hardened runtime. Keep the original application intact.
+
+Both new ports render at native resolution. Bloom, automatic exposure and the frame time graph are available. Ray tracing and HDR depend on device and surface capabilities. DLSS, FSR, XeSS and frame generation are currently Windows features.
+
+The new startup screen follows four loading stages in 20 languages. It uses the game's language and falls back to English.
+
+![Vulkan for UT2K4 startup screen](docs/screenshots/startup.png)
+
+[**Compare 15 effects**](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) · [Requirements](#requirements) · [Installation](#install-and-start) · [Original maps](#original-maps)
 
 ## Compare the effects
 
 [Open the interactive gallery](https://hammsoftware.github.io/ut2k4-vulkan-raytracing/) to compare effects. Drag the divider or use the arrow keys for fine adjustments. The ultrawide view has two aspect ratio buttons, and the frame time graph opens on its own.
 
-**Version 0.1.4 adds experimental AMD Radeon and Intel Arc support.** The Vulkan tab follows the GPU that renders the game. Install the optional runtime for that GPU to unlock temporal upscaling and frame generation. The gallery was captured on a GeForce RTX 4070 Ti.
+**Windows supports AMD Radeon and Intel Arc experimentally.** The Vulkan tab follows the GPU that renders the game. Install the optional runtime for that GPU to unlock temporal upscaling and frame generation. The gallery was captured on a GeForce RTX 4070 Ti.
 
 <!-- showcase:start -->
 <details open>
@@ -151,7 +169,7 @@ Teal tracks game frame time and gold tracks GPU time. The first grid line marks 
 
 UT2004 loads `VulkanDrv.VulkanRenderDevice` directly. The installer leaves your current renderer selected until you switch.
 
-## Which GPU features can I use?
+## Which GPU features can I use on Windows?
 
 Open **Settings → Vulkan**. On a PC with integrated and discrete graphics, the game uses the active Vulkan adapter to choose the labels. Start with **Quality** and apply the change before measuring performance.
 
@@ -163,7 +181,9 @@ Open **Settings → Vulkan**. On a PC with integrated and discrete graphics, the
 
 ## Requirements
 
-- **Windows 11, 64-bit** is the supported operating system. Windows 10 x64 may also work with a suitable Vulkan driver, but is untested and unsupported.
+The following installer instructions and GPU runtime requirements apply to Windows. See the [manual packages](Packaging/Unix/README.md) for Linux and macOS.
+
+- **Windows 11, 64-bit** is the supported Windows version. Windows 10 x64 may also work with a suitable Vulkan driver, but is untested and unsupported.
 - **Unreal Tournament 2004 with [OldUnreal’s 3374 RC3 community patch for Windows](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3)**. The [Windows ZIP](https://github.com/OldUnreal/UT2004Patches/releases/download/3374-rc3/OldUnreal-UT2004Patch3374-Windows-d906d39a.zip) has `d906d39a` in its filename. The game inside reports Win64 revision `185bad7f` in `System\Build.ini` and `System\UT2004.log`. The installer checks `Core.dll` and `Engine.dll` against this exact build.
 - **A GPU and driver with Vulkan 1.3**, dynamic rendering and swapchain support. Install a current graphics driver and check its Vulkan support.
 - **Ray-traced reflections, RTGI and RTAO** use Vulkan ray queries on compatible AMD, Intel and NVIDIA hardware. They require buffer device addresses, acceleration structures and ray queries. These checks are independent of the optional runtimes.
@@ -188,7 +208,7 @@ Click **Launch game**. Open **Settings → Display → Render Device**, choose *
 
 Open **Settings → Vulkan**, select the effects you want and click **Apply**. Start with two reflection bounces and increase the setting if you have GPU time to spare.
 
-### Display and lighting in 0.1.4
+### Display and lighting
 
 The five additional switches start off. Use **Settings → Vulkan → Apply** to save changes.
 
@@ -235,13 +255,15 @@ Six test rooms share a central corridor. Start at **02 Mirror** and switch refle
 
 ## Update or uninstall
 
+For the manual Linux and macOS packages, follow [the guide for your OS](Packaging/Unix/README.md).
+
 To get the new installer, extract the full ZIP into a fresh folder outside UT2004 and run its EXE. The in-app updater replaces only the driver and menu. You can keep your existing installation.
 
 If a previous uninstall left a modified `VulkanDrv.dll` or `VulkanMenu.u` behind, select **Install…**. Review the backup names and choose **Back up & install**. The installer keeps the originals as dated `.bak` files in `System` and installs fresh copies. **Cancel** leaves everything unchanged. Open **View log** for the result and backup names. **Copy details** includes local paths, so review them before sharing.
 
 **About** shows the installer version. The **Vulkan driver** row shows the installed version. Enter `VULKANVERSION` in the game console to check which driver is loaded.
 
-Close UT2004 and UnrealEd, then use **Check for updates** or **Update** in a newer package. The app asks before downloading. Updates replace the driver and the menu together. They preserve your renderer selection, installer, test map and optional runtimes. **Upgrading from 0.1.3 on Radeon or Intel?** Download and extract the full 0.1.4 ZIP to get the new installer, then install **AMD FSR and Intel XeSS**. The older updater only replaces the driver and menu.
+Close UT2004 and UnrealEd, then use **Check for updates** or **Update** in a newer package. The app asks before downloading. Updates replace the driver and the menu together. They preserve your renderer selection, installer, test map and optional runtimes. **Upgrading from 0.1.3 on Radeon or Intel?** Download and extract the full 0.2.0 ZIP to get the new installer, then install **AMD FSR and Intel XeSS**. The older updater only replaces the driver and menu.
 
 To switch back, choose the previous renderer under **Settings → Display** and restart. If the game cannot start, close it and UnrealEd, then use **Uninstall** in the driver row with the same Windows account. Remove the optional components separately.
 
@@ -249,7 +271,7 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 ## Known limits and feedback
 
-This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.1.4/RayTracing/README.md) for details.
+This is an experimental release. Some materials still use the game's original lighting. Some off-screen objects can be missing from reflections. Moving objects may leave trails. Performance varies with the scene, enabled effects and hardware. See the [rendering notes](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/blob/v0.2.0/RayTracing/README.md) for details.
 
 The Vulkan menu sets `GUIController=VulkanMenu.MenuController` in `System\UT2004.ini`. This can conflict with other menu mods. Uninstall restores the previous controller and renderer if the Vulkan entries are still selected.
 

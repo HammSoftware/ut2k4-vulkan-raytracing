@@ -1,0 +1,39 @@
+Vulkan for UT2K4 | Linux x86_64 | Hamm Software
+
+You need OldUnreal UT2004 patch 3374 RC3 for Linux x86_64 (fc0484d6),
+Vulkan 1.3 with dynamic rendering, glibc 2.34+ and libstdc++ with
+GLIBCXX_3.4.29. The Linux driver is experimental. It renders at native
+resolution. Hardware ray tracing requires Vulkan ray queries.
+
+INSTALL
+
+1. Start the regular game once, then quit. Extract this ZIP.
+2. Open the game's System folder. It contains Engine.so. Keep a backup
+   of any files with the same names. Copy BOTH files from Driver into it.
+   You should now see VulkanDrv.so and VulkanMenu.u next to Engine.so.
+3. In your file manager press Ctrl+L and open ~/.ut2004/System/
+   If you use -nohomedir, use the game's System folder instead.
+4. Save a backup of UT2004.ini. Open the original in a text editor.
+   Find [Engine.Engine]. Replace the two active lines in that section
+   with the following lines. Leave [Editor.EditorEngine] alone.
+
+RenderDevice=VulkanDrv.VulkanRenderDevice
+GUIController=VulkanMenu.MenuController
+
+5. Save, start UT2004 normally and open Settings > Vulkan. The new
+   loading screen and Vulkan tab confirm the change.
+
+UPDATE
+
+Quit the game. Keep your original backup. Replace BOTH files in the
+game's System folder with the new pair. Keep your INI settings.
+
+REMOVE OR RECOVER IF THE GAME WILL NOT START
+
+Quit the game. Restore the two original lines from your backup first.
+Remove VulkanDrv.so and VulkanMenu.u from the game's System folder,
+or restore the files that were there before. Start the game normally.
+Optional settings and logs live in ~/.ut2004/System/ under the names
+VulkanDrv.ini, VulkanLook.ini, VKDriver.log and VulkanBackend.log.
+
+For help see https://github.com/HammSoftware/ut2k4-vulkan-raytracing

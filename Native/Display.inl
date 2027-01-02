@@ -24,7 +24,7 @@
         resetMeter=true;
     }
     void loadLook(){
-        if(auto f=std::fopen("VulkanLook.ini","rb")){
+        if(auto f=std::fopen(profileFile("VulkanLook.ini").c_str(),"rb")){
             char data[32]{};
             const auto n=std::fread(data,1,sizeof(data),f);
             std::fclose(f);
@@ -35,13 +35,23 @@
         }
     }
     bool storeLook(unsigned value){
+#ifdef _WIN32
         const std::string tmp="VulkanLook.ini."+std::to_string(GetCurrentProcessId())+".tmp";
+#else
+        const auto path=profileFile("VulkanLook.ini");
+        const std::string tmp=path+"."+std::to_string(getpid())+".tmp";
+#endif
         const auto text="LOOK1 "+std::to_string(value)+"\n";
         auto file=std::fopen(tmp.c_str(),"wb");
         if(!file)return false;
         const bool ok=std::fwrite(text.data(),1,text.size(),file)==text.size();
+#ifdef _WIN32
         if(std::fclose(file)||!ok||!MoveFileExA(tmp.c_str(),"VulkanLook.ini",MOVEFILE_REPLACE_EXISTING)){
             DeleteFileA(tmp.c_str());return false;
+#else
+        if(std::fclose(file)||!ok||std::rename(tmp.c_str(),path.c_str())){
+            std::remove(tmp.c_str());return false;
+#endif
         }
         return true;
     }

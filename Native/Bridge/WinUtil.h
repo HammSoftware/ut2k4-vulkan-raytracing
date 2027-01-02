@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+namespace utvk::splash { enum class Stage : unsigned; }
 namespace utvk::platform {
 struct UnmapPackage {
     void operator()(const std::uint8_t* data) const noexcept;
@@ -17,7 +18,7 @@ void DebugOut(const char* text);
 void Utf8ToWide(const char* input, wchar_t* output, int capacity);
 bool DesktopSize(void* hwnd, int& w, int& h);
 bool ValidWindow(void* hwnd);
-void StartupBackground(void*& painted, void* hwnd);
+void StartupBackground(void*& painted, void* hwnd, splash::Stage stage = {});
 bool FitFullscreen(void* hwnd);
 std::wstring DisplayResolutions(void* hwnd);
 }

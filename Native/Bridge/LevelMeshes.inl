@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Win64 UE2 level geometry. Include after Renderer.h and LevelBsp.inl.
+// UE2 level geometry. Include after Renderer.h and LevelBsp.inl.
 #pragma once
 #include <map>
 
@@ -105,7 +105,7 @@ void waterSurfaces(const LevelPackage& map,Add add) {
             const int ref=a.skins.front();
             const auto& type=map.className(ref);
             const bool glacier=ref>0&&map.object(ref).outer>0&&map.objectName(map.object(ref).outer)=="Base"&&
-                               !_wcsicmp(map.path.stem().c_str(),L"AS-Glacier");
+                               !_wcsicmp(map.path.stem().wstring().c_str(),L"AS-Glacier");
             if(!(glacier&&type=="ColorModifier")&&type!="Shader"&&type!="FinalBlend"&&type!="TexScaler"&&type!="TexRotator"&&
                type!="TexPanner"&&type!="TexOscillator")continue;
             const auto& token=map.objectName(ref);
@@ -123,7 +123,7 @@ void waterSurfaces(const LevelPackage& map,Add add) {
             else if(id=="cp_watertest1"&&ref<0&&map.object(ref).outer<0&&
                     map.objectName(map.object(ref).outer)=="Shaders"&&
                     map.objectName(map.object(map.object(ref).outer).outer)=="H_E_L_Ltx"&&
-                    !_wcsicmp(map.path.stem().c_str(),L"DM-Icetomb"))flags|=D::IceMaterial;
+                    !_wcsicmp(map.path.stem().wstring().c_str(),L"DM-Icetomb"))flags|=D::IceMaterial;
             else if(id=="grenshinwater"){
                 const int group=map.object(ref).outer;
                 if(group&&map.objectName(group)=="Cubes"&&

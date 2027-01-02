@@ -1,4 +1,4 @@
-name: Publish verified Windows package
+name: Publish verified platform packages
 
 on:
   push:
@@ -16,9 +16,8 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
-      ARCHIVE: Vulkan-for-UT2K4-${{ github.ref_name }}-Win64.zip
     steps:
-      - name: Fetch the public tag and staged package
+      - name: Fetch the public tag and staged packages
         shell: bash
         run: |
           set -euo pipefail
@@ -29,21 +28,25 @@ jobs:
             "refs/heads/release-assets/$TAG:refs/remotes/origin/staged"
           test "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA"
           test "v$(git show "$GITHUB_SHA:VERSION")" = "$TAG"
-      - name: Check the release notes, tagged SHA-256 and archive integrity
+      - name: Check all three tagged ZIPs and SHA-256 digests
         shell: bash
         run: |
           set -euo pipefail
           git show "$GITHUB_SHA:releases/$TAG.md" > notes.md
           test -s notes.md
           git show "$GITHUB_SHA:releases/$TAG.sha256" > SHA256SUMS.txt
-          git show "refs/remotes/origin/staged:$ARCHIVE" > "$ARCHIVE"
-          sha256sum "$ARCHIVE" | cmp - SHA256SUMS.txt
-          unzip -tq "$ARCHIVE"
-      - name: Publish the verified ZIP and checksum
+          for platform in Linux-x86_64 Win64 macOS-Universal; do
+            file="Vulkan-for-UT2K4-$TAG-$platform.zip"
+            git show "refs/remotes/origin/staged:$file" > "$file"
+            unzip -tq "$file"
+            sha256sum "$file" >> verified.txt
+          done
+          cmp verified.txt SHA256SUMS.txt
+      - name: Publish Windows, Linux and macOS with checksums
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" "$ARCHIVE" SHA256SUMS.txt --repo "$GH_REPO" --verify-tag \
+          gh release create "$TAG" Vulkan-for-UT2K4-"$TAG"-*.zip SHA256SUMS.txt --repo "$GH_REPO" --verify-tag \
             --title "Vulkan for UT2K4 ${TAG#v}" --notes-file notes.md --latest

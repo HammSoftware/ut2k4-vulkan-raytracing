@@ -56,10 +56,12 @@ MEMBERS = FILES.keys() | {'Driver/UrGLDrv-LICENSE.txt', 'Driver/NOTICE.txt', 'Dr
 URGL_COMMIT = '6ac91d4715c2ff626f9e778af816163732edaef0'
 # SHA-256 of the sorted path + NUL + LF-normalized contents + NUL for each
 # selected Git blob. Covers unpacked, offline source trees without .git as well.
-URGL_SHA256 = 'e1f96d77487cf5ad65fd0a071300fd6762c871790896d450bf81062e284673fc'
+URGL_SHA256 = 'd4d86a742327b6b4ebe1f8a6f1de087efd54ddd2c82a0238803f6ee225d3abab'
 URGL_FILES = """
 LICENSE
 include/ue2_abi_3374_win64.h
+include/ue2_abi_3374_linux.h
+src/abi/linux_3374/UrGLRenderDevice.cpp
 src/abi/win64_3374/UrGLRenderDevice.cpp
 src/abi/win32_3369/win32_platform.h
 src/abi/linux_3374/material_translate.cpp
@@ -95,7 +97,11 @@ RayTracing/poses.inl RayTracing/receivers.inl RayTracing/receivers_test.cpp RayT
 Native/Device.inl Native/Renderer.cpp Native/Renderer.h Native/Textures.inl
 Native/Display.inl Native/display.comp Native/DisplayTest.cpp Native/FrameGraph.inl Native/FrameTimes.inl
 Native/WorldPipeline.inl Native/PipelineWarmup.inl Native/world.frag Native/world.vert Native/probe.cpp Native/test_present.py
-Native/Bridge/Backend.cpp Native/Bridge/Decode.inl Native/Bridge/Geometry.inl Native/Bridge/Projector.inl Native/Bridge/FixtureLights.inl
+Native/Profile.h Native/Unix/Bridge.cpp Native/Unix/BridgeMaterial.cpp Native/Unix/Window.h Native/Unix/Probe.cpp Native/Unix/Load.cpp
+Packaging/Unix/build.sh Packaging/Unix/pack.py Packaging/Unix/README.md
+Packaging/Unix/Linux/START-HERE.txt Packaging/Unix/Linux/ANLEITUNG.txt
+Packaging/Unix/macOS/START-HERE.txt Packaging/Unix/macOS/ANLEITUNG.txt
+Native/Bridge/RenderInterface.inl Native/Bridge/Backend.cpp Native/Bridge/Decode.inl Native/Bridge/Geometry.inl Native/Bridge/Projector.inl Native/Bridge/FixtureLights.inl
 Native/Bridge/LevelBsp.inl Native/Bridge/LevelMeshes.inl Native/Bridge/LevelTerrain.inl
 Native/Bridge/StreamTests/bsp.cpp Native/Bridge/StreamTests/canvas.cpp
 Native/Bridge/Batch.inl Native/Bridge/StreamTests/scene.cpp Native/Bridge/StreamTests/batch.cpp
@@ -103,6 +109,7 @@ Native/Bridge/Hud.inl Native/Bridge/PaydorDoor.inl Native/Bridge/StreamTests/hud
 Native/Bridge/VertexHistory.inl Native/Bridge/StreamTests/motion.cpp
 Native/Bridge/Surface.inl Native/Bridge/Terrain.inl Native/Bridge/ViewHistory.inl Native/Bridge/VulkanDrv.cpp Native/Bridge/WinUtil.cpp Native/Bridge/WinUtil.h
 Native/Bridge/StreamTests/tests.cpp Native/Bridge/StreamTests/fullscreen.cpp Native/test_fullscreen.py
+Native/Bridge/Startup.h Native/Bridge/StartupArtwork.inl Tools/StartupArtwork.cpp
 Native/Menu/MenuProtocol.h Native/Menu/build.ps1 Native/Menu/test_protocol.cpp
 Native/Menu/README.md Native/Menu/test_menu.ps1 Native/Menu/Smoke/Travel.uc Native/Menu/Smoke/Startup.uc
 Native/ImpactTrace.inl Native/Menu/Smoke/Impacts.uc Native/Menu/check_impacts.py Native/Menu/Smoke/Materials.uc
@@ -126,7 +133,7 @@ Packaging/deps.ps1 Packaging/dlss-deps.ps1 Packaging/pack.py
 Packaging/driver.rc Packaging/version.ps1 Packaging/README.md
 Tools/isolated.py Tools/test_installer.ps1
 """.split()
-NOTICE = rf"""{FOLDER} v{VERSION} · VulkanDrv.VulkanRenderDevice · UT2004 3374 Win64
+NOTICE = rf"""{FOLDER} v{VERSION} · VulkanDrv.VulkanRenderDevice · UT2004 3374 RC3
 Developed by {COMPANY}
 {HOMEPAGE}
 https://github.com/HammSoftware/ut2k4-vulkan-raytracing
@@ -134,16 +141,16 @@ https://github.com/HammSoftware/ut2k4-vulkan-raytracing
 The UT2004 adapter uses parts of UrGLDrv v0.3.6 by the urPackage contributors.
 https://github.com/urpackage-org/UrGLDrv/tree/{URGL_COMMIT}
 
-The UrGLDrv files and the modified Native/Bridge/VulkanDrv.cpp are available
+The UrGLDrv files and the modified native render-device bridges are available
 under the Mozilla Public License 2.0. See UrGLDrv-LICENSE.txt and the full
 corresponding source in the adjacent Bridge-source.zip. The adapter registers
-VulkanDrv, uses the game's Win32 viewport, handles VULKANMENU and presents
+VulkanDrv, uses the game's Win32 or SDL3 viewport, handles VULKANMENU and presents
 through the Vulkan backend. The upstream OpenGL renderer is not linked.
 
 The source archive includes the native renderer, menu, installer, benchmark,
 build scripts and tests. See LICENSE and THIRD-PARTY-NOTICES.md.
 The Windows tools, Vulkan headers, shader compiler, GPU SDKs and game
-are separate dependencies. Runtime licenses are in DLSS and Scaling.
+are separate dependencies. See Packaging/Unix/README.md for macOS and Linux.
 
 To rebuild from the extracted source directory with Windows PowerShell,
 Python 3.9+, Visual Studio C++ x64 with C++20 and the Windows SDK, run

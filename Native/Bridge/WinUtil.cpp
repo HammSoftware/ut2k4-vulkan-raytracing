@@ -12,6 +12,7 @@
 #include <set>
 #include <utility>
 #include "WinUtil.h"
+#include "Startup.h"
 
 namespace utvk::platform {
 void UnmapPackage::operator()(const std::uint8_t* data) const noexcept {
@@ -69,33 +70,34 @@ bool ValidWindow(void* hwnd) {
 // WinDrv can erase the viewport while the Vulkan loader, NGX and the first
 // level are initializing. Intercept only that erase, only on this viewport,
 // until presentation takes over. Never change its shared window class brush.
-static bool clearClient(HWND window, HDC dc) {
+static bool clearClient(HWND window, HDC dc, DWORD_PTR state) {
     RECT r{};
-    if (!dc || !GetClientRect(window, &r) ||
-        !PatBlt(dc, 0, 0, r.right, r.bottom, BLACKNESS)) return false;
-
-    // WM_ERASEBKGND lends us the caller's DC. Keep its clipping region and
-    // restore all text settings before WinDrv resumes drawing.
-    const int saved = SaveDC(dc);
-    if (!saved) return true;
-    HFONT font = CreateFontW(-MulDiv(12, GetDpiForWindow(window), 72), 0, 0, 0,
-        FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (font) SelectObject(dc, font);
-    SetTextAlign(dc, TA_LEFT | TA_TOP | TA_NOUPDATECP);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(198, 208, 220));
-    DrawTextW(dc, L"Loading UT2004...", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    RestoreDC(dc, saved);
-    if (font) DeleteObject(font);
-    return true;
+    if (!dc || !GetClientRect(window, &r) || r.right<=0 || r.bottom<=0) return false;
+    const auto& language=splash::detail::translations[state >> 2];
+    auto image=splash::render(r.right,r.bottom,language.code,splash::Stage(state & 3));
+    // One blit avoids a black flash between phases. Explicit channel masks let
+    // GDI read the shared RGBA image without swapping every pixel on the CPU.
+    BITMAPV4HEADER bmp{};
+    bmp.bV4Size=sizeof bmp;
+    bmp.bV4Width=r.right;
+    bmp.bV4Height=-r.bottom;
+    bmp.bV4Planes=1;
+    bmp.bV4BitCount=32;
+    bmp.bV4V4Compression=BI_BITFIELDS;
+    bmp.bV4RedMask=0xff;
+    bmp.bV4GreenMask=0xff00;
+    bmp.bV4BlueMask=0xff0000;
+    bmp.bV4CSType=LCS_sRGB;
+    if (!image.empty() && SetDIBitsToDevice(dc,0,0,r.right,r.bottom,0,0,0,r.bottom,image.data(),
+            reinterpret_cast<const BITMAPINFO*>(&bmp),DIB_RGB_COLORS)) return true;
+    return PatBlt(dc,0,0,r.right,r.bottom,BLACKNESS)!=FALSE;
 }
-static LRESULT CALLBACK startupProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
-    if (msg == WM_ERASEBKGND && clearClient(window, reinterpret_cast<HDC>(w))) return TRUE;
+static LRESULT CALLBACK startupProc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR state) {
+    if (msg == WM_ERASEBKGND && clearClient(window, reinterpret_cast<HDC>(w),state)) return TRUE;
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, startupProc, id);
     return DefSubclassProc(window, msg, w, l);
 }
-void StartupBackground(void*& painted, void* hwnd) {
+void StartupBackground(void*& painted, void* hwnd, splash::Stage stage) {
     if (painted && painted != hwnd) {
         RemoveWindowSubclass(static_cast<HWND>(painted), startupProc, 1);
         painted = nullptr;
@@ -103,10 +105,16 @@ void StartupBackground(void*& painted, void* hwnd) {
     if (!ValidWindow(hwnd)) return;
     auto window = static_cast<HWND>(hwnd);
     if (GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return;
-    if (SetWindowSubclass(window, startupProc, 1, 0)) painted = hwnd;
+    // Query the live engine language, including command-line overrides. Keep
+    // only a table index in Win32 so erases never call back into UE2.
+    using GetLanguage = const wchar_t* (*)();
+    const auto current = reinterpret_cast<GetLanguage>(FindExport(L"Core.dll","?GetLanguage@UObject@@SAPEB_WXZ"));
+    const auto& lang=splash::detail::translation(current ? current() : L"int");
+    const DWORD_PTR state = (DWORD_PTR(&lang-splash::detail::translations)<<2) | unsigned(stage);
+    if (SetWindowSubclass(window, startupProc, 1, state)) painted = hwnd;
     HDC dc = GetDC(window);
     if (dc) {
-        clearClient(window, dc);
+        clearClient(window, dc, state);
         GdiFlush();
         ReleaseDC(window, dc);
     }

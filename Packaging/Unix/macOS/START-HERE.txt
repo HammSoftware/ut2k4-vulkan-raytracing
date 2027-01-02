@@ -1,0 +1,56 @@
+Vulkan for UT2K4 | macOS | Hamm Software
+
+For Intel and Apple Silicon Macs with macOS 12 or later, Metal and
+OldUnreal UT2004 patch 3374 RC3. MoltenVK is included. This is an
+experimental build at native resolution. Only the Intel GPU was tested.
+
+IMPORTANT
+
+The original app checks the publisher of plug-ins. Use a separate local
+development copy. Signing this copy replaces its publisher signature
+with a local signature. The copy lacks the original hardened runtime.
+Keep the original untouched. Use only a trusted archive and verify its
+SHA-256 against the release. No installer or administrator access needed.
+If local signing is unavailable or your Mac blocks the copy, use the
+original app and restore your settings as described below.
+
+INSTALL
+
+1. Start the original UT2004.app once and quit. Keep it in Applications.
+   Extract this ZIP. In Finder press Shift+Command+G and open
+   ~/Library/Application Support/UT2004/System/
+   Make a backup of UT2004.ini. Both apps use this file.
+2. Copy UT2004.app from Applications to your home folder (Shift+Command+H).
+   Rename the COPY to UT2004 Vulkan. Its full name must be UT2004 Vulkan.app.
+3. Right-click the copy and choose Show Package Contents.
+   Copy VulkanDrv.dylib and libMoltenVK.dylib from Driver into Contents/MacOS.
+   Copy VulkanMenu.u from Driver into Contents/Resources/System.
+4. Open Terminal. Run each line below. This signs and checks only your copy.
+
+codesign --force --sign - --timestamp=none --preserve-metadata=entitlements "$HOME/UT2004 Vulkan.app"
+codesign --verify --deep --strict --verbose "$HOME/UT2004 Vulkan.app"
+
+5. Continue only if verification succeeds. Edit the original UT2004.ini
+   in a plain text editor. In [Engine.Engine] replace just these two
+   active entries. Leave [Editor.EditorEngine] alone.
+
+RenderDevice=VulkanDrv.VulkanRenderDevice
+GUIController=VulkanMenu.MenuController
+
+6. Save and open UT2004 Vulkan.app from your home folder. Look for the
+   new loading screen and Settings > Vulkan.
+
+UPDATE
+
+Quit the game. Replace all three files in your copy as in step 3.
+Repeat step 4, then launch the copy. Keep the original INI backup.
+After an OldUnreal update, check patch compatibility before updating.
+
+REMOVE OR RECOVER IF THE GAME WILL NOT START
+
+Quit the game. Restore both original INI lines from your backup.
+Move only the UT2004 Vulkan.app copy to the Trash. Launch the original.
+Optional settings and logs next to your INI are VulkanDrv.ini,
+VulkanLook.ini, VKDriver.log and VulkanBackend.log.
+
+For help see https://github.com/HammSoftware/ut2k4-vulkan-raytracing

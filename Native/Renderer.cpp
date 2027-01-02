@@ -1,17 +1,30 @@
 #define VK_NO_PROTOTYPES
+#ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include <windows.h>
-#include "Renderer.h"
 #include <ffx_api/vk/ffx_api_vk.h>
 #include <ffx_api/ffx_upscale.h>
 #include <ffx_api/ffx_framegeneration.h>
 #include <xess/xess_vk.h>
-#include "Menu/MenuProtocol.h"
 #include <direct.h>
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_helpers_dlssg_vk.h>
+#else
+#ifdef __APPLE__
+#define VK_USE_PLATFORM_METAL_EXT
+#endif
+#include <vulkan/vulkan.h>
+#include "Unix/Window.h"
+#include "Bridge/Startup.h"
+#include <unistd.h>
+#include <dlfcn.h>
+#endif
+#include "Renderer.h"
+#include "Profile.h"
+#include "Menu/MenuProtocol.h"
+#include <thread>
 #include <string>
 #include <algorithm>
 #include <cmath>
@@ -40,7 +53,7 @@ void log(const char* fmt,...) {
     std::lock_guard<std::mutex> guard(logLock);
     // Keep the append handle for the CRT lifetime. Closing and reopening
     // it on each presentation/BLAS sample can stall the render thread.
-    static FILE* const f=fopen("VulkanBackend.log","a");
+    static FILE* const f=fopen(profileFile("VulkanBackend.log").c_str(),"a");
     if(!f) return;
     va_list ap; va_start(ap,fmt); vfprintf(f,fmt,ap); va_end(ap);
     fputc('\n',f); fflush(f);
@@ -58,7 +71,9 @@ struct StartupTimer {
         last=Clock::now();
     }
 };
+#ifdef _WIN32
 #include "../DLSS/extensions.inl"
+#endif
 struct Image { VkImage handle{}; VkFormat format{}; VkExtent3D size{}; VkImageView view{}; };
 struct Surface;
 struct Pass {
@@ -144,9 +159,11 @@ struct Device {
 #include "../build/raysMotion.h"
 #include "../RayTracing/query.inl"
 #include "../Core/effects.inl"
+#ifdef _WIN32
 #include "../Upscaling/providers.inl"
 #include "../DLSS/resolve.inl"
 #include "../DLSS/generation.inl"
+#endif
 #include "../build/worldvert.h"
 #include "../build/worldcoververt.h"
 #include "../build/worldfrag.h"
@@ -231,12 +248,23 @@ struct Buffer {
 }
 struct Renderer::Impl {
     Device d;
+#ifdef _WIN32
     HMODULE loader{};
+#else
+    void* loader{};
+#endif
     PFN_vkDestroyInstance destroyInstance{};
     VkQueue queue{};
     VkSurfaceKHR window{};
     PFN_vkDestroySurfaceKHR destroyWindow{};
+#ifdef _WIN32
     HWND handle{};
+#else
+    SDL_Window* handle{};
+#ifdef __APPLE__
+    void* metalView{};
+#endif
+#endif
     VkSwapchainKHR swap{};
     VkExtent2D imageExtent{},lastClient{};
     bool lost{},rebuild{};
@@ -451,9 +479,15 @@ struct Renderer::Impl {
     std::vector<uint32_t> lastPresented;
     Surface color,z,motion,atlas,hudDepth,hudMotion;
     VkExtent3D size{};
+#ifdef _WIN32
     sr::State sr;
     sr::Generator fg;
     std::future<void> preparing;
+#else
+    // The native-resolution path has no proprietary reconstruction SDK.
+    struct { Surface output; float x{},y{}; uint32_t completed{}; bool history{}; } sr;
+    struct { Surface output; uint32_t generated{}; bool history{}; } fg;
+#endif
     uint32_t presentFamily{};
     bool discover{},fgAvailable{},background{};
     menu::Capabilities capsMenu{};
@@ -461,8 +495,10 @@ struct Renderer::Impl {
     uint32_t frames{},lit{};
     void clearPass(){
         clearDisplay();
+#ifdef _WIN32
         fg.clear(d);
         if(useSR)sr.clear(d);
+#endif
         for(auto& fx:d.effects)releaseEffect(d,fx);
         d.effects.clear();
         // Graphics layouts and pipelines have device lifetime. Render size
@@ -493,7 +529,9 @@ struct Renderer::Impl {
     }
     ~Impl(){
         // The worker borrows device handles and must finish before destruction.
+#ifdef _WIN32
         if(preparing.valid())preparing.wait();
+#endif
         if(d.id){
             stopWarmup();
             if(queue)d.QueueWaitIdle(queue);
@@ -511,7 +549,9 @@ struct Renderer::Impl {
             if(rayLayout)d.DestroyDescriptorSetLayout(d.id,rayLayout,nullptr);
             if(textures)d.DestroyDescriptorSetLayout(d.id,textures,nullptr);
             if(d.pipelineCache)d.DestroyPipelineCache(d.id,d.pipelineCache,nullptr);
+#ifdef _WIN32
             if(sr.initialized)sr.release(d);
+#endif
             if(atlas.view)d.DestroyImageView(d.id,atlas.view,nullptr);
             if(atlas.img)d.DestroyImage(d.id,atlas.img,nullptr);
             if(atlas.mem)d.FreeMemory(d.id,atlas.mem,nullptr);
@@ -521,7 +561,14 @@ struct Renderer::Impl {
         }
         if(window&&destroyWindow)destroyWindow(d.instance,window,nullptr);
         if(d.instance&&destroyInstance)destroyInstance(d.instance,nullptr);
+#ifdef _WIN32
         if(loader)FreeLibrary(loader);
+#else
+#ifdef __APPLE__
+        if(metalView)SDL_Metal_DestroyView(metalView);
+#endif
+        if(loader)dlclose(loader);
+#endif
     }
 #include "Display.inl"
 #include "Device.inl"
@@ -597,6 +644,7 @@ struct Renderer::Impl {
         desired.reflections=next.reflections;
         desired.bounces=next.bounces;
         desired.generation=unsigned(next.fg);
+#ifdef _WIN32
         // A pure FG toggle only adds or removes the interpolation feature.
         // Keep SR history, the last real image (SHOT) and the entire ray scene.
         // A direct 2x <-> 4x change still uses the full rollback path below.
@@ -626,6 +674,7 @@ struct Renderer::Impl {
             if(profiling)log("Frame Generation %u -> %u: retained SR and scene",before.generation,desired.generation);
             return menu::reply(request,capsMenu,settings(),true);
         }
+#endif
         if(next.sr==settings().sr&&next.fg==settings().fg&&next.rtao==before.rtao&&
            next.rtgi==before.rtgi&&(next.reflections==before.reflections||(before.rtgi&&!d.mirrorFailed))){
             // Bounce count is a per-frame field. With GI the same material
@@ -944,10 +993,13 @@ struct Renderer::Impl {
         require(count||hasMeshes,"Empty geometry");
         if(handle){
             auto generation=swapchainBuilds;
-            if(!prepareSwapchain()){Sleep(12);return;}
+            if(!prepareSwapchain()){std::this_thread::sleep_for(std::chrono::milliseconds(12));return;}
             cut|=generation!=swapchainBuilds;
         }
         finishFrame();
+#ifndef _WIN32
+        if(!frames)showStartup(splash::Stage::Frame);
+#endif
         if(d.opt.autoExposure||hdrActive){
             try{displaySetup(hdrActive);}
             catch(const std::exception& e){
@@ -1035,7 +1087,9 @@ struct Renderer::Impl {
             if(!lastPresented.empty())std::vector<uint32_t>().swap(lastPresented);
             return;
         }
+#ifdef _WIN32
         if(useSR)sr.begin();
+#endif
         const bool env=d.opt.reflections&&d.rtAlign&&!d.mirrorFailed&&scene&&rayFrag&&
             std::any_of(draws,draws+batches,[](const Draw& b){return b.environment;});
         Pass p{{color.img,rgba,size,color.view},{z.img,depthFormat,size,z.view},render,depthRender,size.width,size.height,scene,sr.x,sr.y,mirrors||env,
@@ -1065,12 +1119,14 @@ struct Renderer::Impl {
             if(decals)record(color,motion,z,size,draws,split,0,BatchPass::mirrorOverlay,impacts);
             if(decals)d.stamp(cmd,FrameTimes::decals);
         }
+#ifdef _WIN32
         if(useSR){
             transition(color,render,sampled);transition(z,depthRender,sampled,depthStencil);
             transition(motion,render,sampled);transition(sr.output,discard,storage);
             require(sr.evaluate(d,cmd,color,z,motion,cut,scene),"Temporal reconstruction failed");
             d.stamp(cmd,FrameTimes::dlss);
         }
+#endif
         auto& finalColor=useSR?sr.output:color;
         auto finalLayout=useSR?storage:render;
         const Draw* overlays=draws+split;
@@ -1115,6 +1171,7 @@ struct Renderer::Impl {
             d.stamp(cmd,FrameTimes::hud);
             if(sample!=impactTrace.samples.size())impactTrace.copy(d,cmd,output,sample,true);
         };
+#ifdef _WIN32
         if(d.opt.generation&&(fg.feature||sr.other.generation)){
             if(!scene||scene->projection.column[11]==0){
                 fg.history=false;
@@ -1141,6 +1198,7 @@ struct Renderer::Impl {
                 }
             }
         }
+#endif
         composite(finalColor,finalLayout,1.f);
         if(!impactTrace.samples.empty()){
             transition(z,sampled,transfer,depthStencil);
@@ -1235,7 +1293,7 @@ struct Renderer::Impl {
         rebuild=true;
         lost=failure==VK_ERROR_SURFACE_LOST_KHR;
         if(!lost&&failure!=VK_ERROR_OUT_OF_DATE_KHR)VK_CHECK(failure);
-        log("Win32 surface changed (%d), rebuilding before the next frame",int(failure));
+        log("Vulkan surface changed (%d), rebuilding before the next frame",int(failure));
     }
     void read(uint32_t* output,size_t pixels,bool generated=false){
         if(generated)require(frameValid&&fg.generated&&fg.output.img,"No generated frame");
@@ -1255,6 +1313,7 @@ struct Renderer::Impl {
     }
 };
 Renderer::Renderer():impl(std::make_unique<Impl>()){
+#ifdef _WIN32
     auto* p=impl.get();
     p->preparing=std::async(std::launch::async,[p]{p->prepare(nullptr,true);});
 }
@@ -1265,7 +1324,7 @@ static HWND presentationWindow(void* hwnd){
         wchar_t name[128]{};
         DWORD bytes{};
         if(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_NAME,name,sizeof(name),&bytes)&&
-           std::wcsncmp(name,L"HammTest_",9)==0){
+           (std::wcsncmp(name,L"HammTest_",9)==0||std::wcsncmp(name,L"PaydorTest_",11)==0)){
             log("Offscreen capture on isolated test desktop");
             hwnd=nullptr;
         }
@@ -1281,6 +1340,14 @@ void Renderer::attach(Extent output,void* hwnd,const char* profile){
         impl=std::make_unique<Impl>();
         impl->prepare(window,false);
     }
+#else
+}
+static SDL_Window* presentationWindow(void* window){return static_cast<SDL_Window*>(window);}
+void Renderer::attach(Extent output,void* hwnd,const char* profile){
+    require(hwnd&&!impl->d.instance,"Expected a new SDL window");
+    // SDL owns the loader and must create the surface on the video thread.
+    impl->prepare(presentationWindow(hwnd),false);
+#endif
     impl->loadLook();
     impl->setupOutput(output,profile);
 }

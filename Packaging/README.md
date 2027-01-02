@@ -22,12 +22,14 @@ python.exe -B Packaging/pack.py --verify-only
 
 The default outputs are `Dist\Vulkan for UT2K4\` and `Dist\Vulkan-for-UT2K4-v0.1.0-Win64.zip` for version 0.1.0. The packer checks the directory and ZIP against the original inputs. `Driver\Bridge-source.zip` contains project sources, build scripts, tests and selected UrGLDrv files. Review [LICENSE](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) before distribution.
 
+See the [Linux and macOS guide](Unix/README.md) for the other two packages.
+
 ## GitHub release contract
 
 Run the [installer and updater checks](../DEVELOPMENT.md#targeted-checks) before release. Local packaging does not publish anything.
 
 For the in-app updater, the stable [GitHub release](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases) must use tag `vX.Y.Z` and asset `Vulkan-for-UT2K4-vX.Y.Z-Win64.zip` with a GitHub SHA-256 digest. Use `python.exe -B Packaging/pack.py --archive-name` to get the exact filename. The ZIP must retain its `Vulkan for UT2K4/` root folder.
 
-The release workflow expects a short-lived branch named `release-assets/vX.Y.Z` containing the verified ZIP at its root. Commit the release notes in `releases/vX.Y.Z.md` and the single-line output of `sha256sum Vulkan-for-UT2K4-vX.Y.Z-Win64.zip` in `releases/vX.Y.Z.sha256` with LF line endings. Push the source branch and the staged ZIP first, then push the matching version tag on the source commit. The workflow checks the version, SHA-256 and ZIP integrity before publishing the archive with `SHA256SUMS.txt`. Remove the temporary branch after verifying the published digest.
+The release workflow expects a short-lived branch named `release-assets/vX.Y.Z` containing the three verified ZIPs at its root. Commit the release notes in `releases/vX.Y.Z.md` and the three lines from `sha256sum Vulkan-for-UT2K4-vX.Y.Z-*.zip` in bytewise filename order in `releases/vX.Y.Z.sha256` with LF line endings. Push the source branch and the staged ZIPs first, then push the matching version tag on the source commit. The workflow checks the version, SHA-256 and ZIP integrity before publishing the archives with `SHA256SUMS.txt`. Remove the temporary branch after verifying all published digests.
 
 The updater checks the download size and digest, then compares the tag with `VERSION` and the DLL file and product versions. It stages only `VERSION`, `Driver/VulkanDrv.dll` and `Driver/VulkanMenu.u`. The running installer applies these files through its built-in C# transaction. PowerShell is a developer build and test dependency only. Use a fresh output directory when switching from an older package with an installation script.

@@ -3,6 +3,7 @@
 // are from UrGLDrv, MPL-2.0, pinned in Packaging/bridge-deps.ps1.
 #include "../../external/UrGLDrv/src/gl/gl_backend.h"
 #include "../Renderer.h"
+#include "../Profile.h"
 #include <memory>
 #include <cstdio>
 #include <cwchar>
@@ -17,6 +18,12 @@
 #include <stdexcept>
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
+#endif
+
+#ifndef _WIN32
+#include <wchar.h>
+#define _wcsnicmp wcsncasecmp
+#define _wcsicmp wcscasecmp
 #endif
 
 namespace urgl {
@@ -851,7 +858,7 @@ static View& view(const UrGLBackend& b){return registry().at(const_cast<UrGLBack
 static void diagnostic(const char* fmt,...){
     // One CRT-owned append handle, including during profiling. Keep
     // complete lines visible to crash diagnostics without reopening it.
-    static FILE* const f=fopen("VKDriver.log","a");if(!f)return;
+    static FILE* const f=fopen(utvk::profileFile("VKDriver.log").c_str(),"a");if(!f)return;
     va_list ap;va_start(ap,fmt);vfprintf(f,fmt,ap);va_end(ap);fputc('\n',f);fflush(f);
 }
 bool StartVulkan(UrGLBackend& b,void* hwnd,int w,int h,std::unique_ptr<utvk::Renderer> preparing){
@@ -863,7 +870,7 @@ bool StartVulkan(UrGLBackend& b,void* hwnd,int w,int h,std::unique_ptr<utvk::Ren
         a=View{};
         a.opening=View::Clock::now();
         a.window=hwnd;a.width=w;a.height=h;
-        std::ifstream optionsFile("VulkanDrv.ini");
+        std::ifstream optionsFile(utvk::profileFile("VulkanDrv.ini"));
         char line[64]{};
         if(!optionsFile.getline(line,sizeof(line)))line[0]=0;
         a.renderer=preparing?std::move(preparing):std::make_unique<utvk::Renderer>();
@@ -1251,7 +1258,6 @@ std::string ExecVulkan(UrGLBackend& b,const wchar_t* text){
     auto it=registry().find(&b);
     if(!text||it==registry().end()||!it->second.renderer)return {};
     try{
-        static_assert(sizeof(wchar_t)==sizeof(char16_t));
         auto& v=it->second;
         if(!wcsncmp(text,L"VULKANMENU PLAYER ",18)){
             v.playerPaths.clear();
@@ -1368,7 +1374,7 @@ std::string ExecVulkan(UrGLBackend& b,const wchar_t* text){
         }
         auto answer=it->second.renderer->control(request);
         if(answer=="VKM1 OK"||answer=="VKM2 OK"||answer=="VKM3 OK"){
-            std::ofstream settings("VulkanDrv.ini");
+            std::ofstream settings(utvk::profileFile("VulkanDrv.ini"));
             for(char16_t c:request)settings.put(char(c));
             settings.put('\n');
             if(!settings.flush()){

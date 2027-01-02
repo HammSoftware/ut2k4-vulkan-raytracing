@@ -16,9 +16,13 @@ The portable distribution includes the corresponding sources in
 `Driver/Bridge-source.zip`. Separate terms for third-party components
 and game content are listed below.
 
+## MoltenVK (macOS package)
+
+The macOS archive includes the public API build of [MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/releases/tag/v1.4.2) under the Apache License 2.0. See MoltenVK-LICENSE.txt in the macOS ZIP. The Linux and macOS drivers use the SDL3 libraries already supplied with OldUnreal. The Windows SDK runtimes described below ship only in the Windows package.
+
 ## UrGLDrv
 
-The Win64 bridge adapts the work of the [UrGLDrv contributors](https://github.com/urpackage-org/UrGLDrv)
+The Windows, Linux and macOS bridges adapt the work of the [UrGLDrv contributors](https://github.com/urpackage-org/UrGLDrv)
 at revision `6ac91d4715c2ff626f9e778af816163732edaef0` under MPL 2.0.
 The archive includes the relevant original source files under
 `external/UrGLDrv` and the Vulkan adaptation under `Native/Bridge`.

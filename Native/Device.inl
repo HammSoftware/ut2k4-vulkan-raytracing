@@ -34,17 +34,34 @@
         ++pendingSubmissions;
         if(!signal&&!intermediate)finishFrame();
     }
-    void prepare(HWND hwnd,bool early){
+    void prepare(decltype(handle) hwnd,bool early){
         StartupTimer startup;
         useSR=d.opt.resolution!=Quality::Off;
+#ifdef _WIN32
         loader=LoadLibraryExW(L"vulkan-1.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         require(loader!=nullptr,"System Vulkan loader missing");
         d.gi=reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(loader,"vkGetInstanceProcAddr"));
+#else
+#ifndef __APPLE__
+        if(hwnd)d.gi=reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+        else
+#endif
+        {
+#ifdef __APPLE__
+            loader=dlopen("@loader_path/libMoltenVK.dylib",RTLD_NOW|RTLD_LOCAL);
+#else
+            loader=dlopen("libvulkan.so.1",RTLD_NOW|RTLD_LOCAL);
+#endif
+            if(!loader)throw std::runtime_error(dlerror());
+            d.gi=reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader,"vkGetInstanceProcAddr"));
+        }
+#endif
         require(d.gi!=nullptr,"Missing Vulkan instance loader");
 #define INST(name) reinterpret_cast<PFN_vk##name>(d.gi(d.instance,"vk"#name))
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName="UT2K4 Vulkan";app.apiVersion=VK_API_VERSION_1_3;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ci.pApplicationInfo=&app;
+#ifdef _WIN32
         const char* platform[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
                                 VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME};
         if(hwnd||early){
@@ -72,6 +89,37 @@
             sr.other.xeReady=false;
             VK_CHECK(INST(CreateInstance)(&original,nullptr,&d.instance));
         }
+#else
+        std::vector<const char*> platform;
+        if(hwnd){
+#ifdef __APPLE__
+            platform={VK_KHR_SURFACE_EXTENSION_NAME,VK_EXT_METAL_SURFACE_EXTENSION_NAME};
+#else
+            uint32_t count=0;
+            const auto extensions=SDL_Vulkan_GetInstanceExtensions(&count);
+            if(!extensions||!count)throw std::runtime_error(SDL_GetError());
+            platform.assign(extensions,extensions+count);
+#endif
+        }
+        auto enumerate=INST(EnumerateInstanceExtensionProperties);
+        uint32_t count=0;
+        VK_CHECK(enumerate(nullptr,&count,nullptr));
+        std::vector<VkExtensionProperties> exts(count);
+        VK_CHECK(enumerate(nullptr,&count,exts.data()));
+        for(const auto& ext:exts){
+            if(!strcmp(ext.extensionName,VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)){
+                ci.flags|=VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+                platform.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+            }else if(hwnd&&!strcmp(ext.extensionName,VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)){
+                colorSpaces=true;
+                platform.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+            }
+        }
+        std::sort(platform.begin(),platform.end(),[](auto a,auto b){return strcmp(a,b)<0;});
+        platform.erase(std::unique(platform.begin(),platform.end(),[](auto a,auto b){return !strcmp(a,b);}),platform.end());
+        ci.enabledExtensionCount=uint32_t(platform.size());ci.ppEnabledExtensionNames=platform.data();
+        VK_CHECK(INST(CreateInstance)(&ci,nullptr,&d.instance));
+#endif
         destroyInstance=INST(DestroyInstance);
         d.get=INST(GetDeviceProcAddr);
         if(hwnd)createWindowSurface(hwnd);
@@ -90,7 +138,9 @@
             int rank=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU?2:1;
             for(uint32_t f=0;f<count;++f)if((families[f].queueFlags&mask)==mask&&rank>best){
                 VkBool32 supported=VK_FALSE;
+#ifdef _WIN32
                 if(early&&!INST(GetPhysicalDeviceWin32PresentationSupportKHR)(gpu,f))continue;
+#endif
                 if(window && (INST(GetPhysicalDeviceSurfaceSupportKHR)(gpu,f,window,&supported)!=VK_SUCCESS||!supported))continue;
                 best=rank;d.gpu=gpu;family=f;
                 d.times.bits=families[f].timestampValidBits;
@@ -115,7 +165,9 @@
         dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&q;
         const char* presentExt=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         if(window||early){dc.enabledExtensionCount=1;dc.ppEnabledExtensionNames=&presentExt;}
-        capsMenu.vendor=props.vendorID;
+        // VK_VENDOR_ID_* includes non-PCI IDs (e.g. Mesa 0x10005).
+        // VKM3 only carries 16 bits. Reserve 0xffff for generic adapters.
+        capsMenu.vendor=props.vendorID&&props.vendorID<65535?props.vendorID:65535;
 #ifdef UTVK_PROVIDER_PROBE
         // Only in the standalone offscreen test executable.
         if(const char* test=std::getenv("UTVK_PROVIDER_PROBE")){
@@ -123,6 +175,7 @@
             if(!strcmp(test,"XeSS"))capsMenu.vendor=menu::intelVendor;
         }
 #endif
+#ifdef _WIN32
         sr.other.select(capsMenu.vendor,caps,v12);
         startup.step("instance and adapter");
         discover=discover&&capsMenu.vendor==menu::nvidiaVendor;
@@ -132,6 +185,20 @@
 
         fgAvailable=discover&&fgAvailable&&(background||fgDevice.device(dc,d.instance,d.gpu,d.gi,true));
         startup.step("FG device requirements");
+#else
+        std::vector<const char*> nativeExtensions;
+        if(window)nativeExtensions.push_back(presentExt);
+        auto list=INST(EnumerateDeviceExtensionProperties);
+        uint32_t extCount=0;
+        VK_CHECK(list(d.gpu,nullptr,&extCount,nullptr));
+        std::vector<VkExtensionProperties> deviceProperties(extCount);
+        VK_CHECK(list(d.gpu,nullptr,&extCount,deviceProperties.data()));
+        for(const auto& ext:deviceProperties)
+            if(!strcmp(ext.extensionName,"VK_KHR_portability_subset"))
+                nativeExtensions.push_back("VK_KHR_portability_subset");
+        dc.enabledExtensionCount=uint32_t(nativeExtensions.size());
+        dc.ppEnabledExtensionNames=nativeExtensions.data();
+#endif
         rt::Features features;
         if(features.request(d.instance,d.gi,d.gpu,dc)){
             d.rayMaterials=props.limits.maxBoundDescriptorSets>=5;
@@ -143,6 +210,7 @@
         }else if(d.opt.rt()){
             log("Ray queries unavailable. Using screen space lighting.");d.opt.fallback();
         }
+#ifdef _WIN32
         // Preserve the original feature chain for devices lacking XeSS requirements.
         std::vector<const char*> fsrNames;
         if(sr.other.ffxReady){
@@ -171,6 +239,9 @@
         if(!created)VK_CHECK(INST(CreateDevice)(d.gpu,&dc,nullptr,&d.id));
         if(sr.other.ffxReady&&!d.get(d.id,"vkGetBufferMemoryRequirements2KHR"))sr.other.ffxReady=false;
         discover=discover||sr.other.amd||sr.other.intel;
+#else
+        VK_CHECK(INST(CreateDevice)(d.gpu,&dc,nullptr,&d.id));
+#endif
 #define LOAD(name) d.name=reinterpret_cast<PFN_vk##name>(d.get(d.id,"vk"#name));
         DEVICE_PROCS(LOAD)
 #undef LOAD
@@ -187,19 +258,70 @@
         for(auto& fence:fences)VK_CHECK(d.CreateFence(d.id,&fc,nullptr,&fence));
         startup.step("logical device");
     }
-    void createWindowSurface(HWND hwnd){
+    void createWindowSurface(decltype(handle) hwnd){
+#ifdef _WIN32
         VkWin32SurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         surfaceInfo.hwnd=hwnd;surfaceInfo.hinstance=GetModuleHandleW(nullptr);
         destroyWindow=INST(DestroySurfaceKHR);
         VK_CHECK(INST(CreateWin32SurfaceKHR)(d.instance,&surfaceInfo,nullptr,&window));
+#else
+        destroyWindow=INST(DestroySurfaceKHR);
+#ifdef __APPLE__
+        // OldUnreal ships Cocoa SDL3 with Metal support but without
+        // dynamic Vulkan loading. Reuse its view, including on resize.
+        if(!metalView)metalView=SDL_Metal_CreateView(hwnd);
+        if(!metalView)throw std::runtime_error(SDL_GetError());
+        VkMetalSurfaceCreateInfoEXT ci{VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
+        ci.pLayer=static_cast<const CAMetalLayer*>(SDL_Metal_GetLayer(metalView));
+        auto create=INST(CreateMetalSurfaceEXT);
+        require(create&&ci.pLayer,"Metal presentation layer unavailable");
+        VK_CHECK(create(d.instance,&ci,nullptr,&window));
+#else
+        if(!SDL_Vulkan_CreateSurface(hwnd,d.instance,nullptr,&window))throw std::runtime_error(SDL_GetError());
+#endif
+#endif
         handle=hwnd;
     }
-    bool attachWindow(HWND hwnd){
+    bool attachWindow(decltype(handle) hwnd){
         createWindowSurface(hwnd);
         VkBool32 supported=VK_FALSE;
         VK_CHECK(INST(GetPhysicalDeviceSurfaceSupportKHR)(d.gpu,presentFamily,window,&supported));
         return supported!=VK_FALSE;
     }
+#ifndef _WIN32
+    bool blueFirst{};
+    void showStartup(splash::Stage stage){
+        if(!swap||rebuild||lost||hdrActive)return;
+        // Use the swapchain before pipeline warmup. No SDL renderer, OS
+        // overlay, extra window or artificial delay on the game thread.
+        auto pixels=splash::render(imageExtent.width,imageExtent.height,gameLanguage(),stage);
+        if(pixels.empty())return;
+        if(blueFirst)for(auto& p:pixels)
+            p=(p&0xff00ff00u)|((p&255u)<<16)|((p>>16)&255u);
+        staging.write(d,pixels.data(),pixels.size()*4,VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        uint32_t index{};
+        auto result=d.AcquireNextImageKHR(d.id,swap,100'000'000ull,acquired[0],VK_NULL_HANDLE,&index);
+        if(result==VK_TIMEOUT||result==VK_NOT_READY)return;
+        if(result!=VK_SUCCESS&&result!=VK_SUBOPTIMAL_KHR){invalidateSwapchain(result);return;}
+        begin();
+        Surface back{};back.img=backbuffers.at(index);
+        transition(back,discard,upload);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource={colorAspect,0,0,1};
+        copy.imageExtent={imageExtent.width,imageExtent.height,1};
+        d.CmdCopyBufferToImage(cmd,staging.id,back.img,upload,1,&copy);
+        transition(back,upload,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        submit(acquired[0],ready.at(index));
+        VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        info.waitSemaphoreCount=1;info.pWaitSemaphores=&ready[index];
+        info.swapchainCount=1;info.pSwapchains=&swap;info.pImageIndices=&index;
+        result=d.QueuePresentKHR(queue,&info);
+        finishFrame();
+        if(result==VK_SUBOPTIMAL_KHR)rebuild=true;
+        else if(result!=VK_SUCCESS)invalidateSwapchain(result);
+        else log("Initialization screen presented (stage %u)",unsigned(stage)+1);
+    }
+#endif
     void setupOutput(Extent target,const char* profile){
         StartupTimer startup;
         require(valid(target),"Invalid render size");
@@ -214,6 +336,9 @@
             }catch(const std::exception& e){log("NGX worker unavailable: %s",e.what());}
         }
         if(window)prepareSwapchain();
+#ifndef _WIN32
+        showStartup(splash::Stage::Game);
+#endif
         startup.step("swapchain");
         std::u16string saved;
         if(profile)saved.assign(profile,profile+std::strlen(profile));
@@ -227,6 +352,9 @@
             d.opt.bounces=preset.settings.bounces;
         }
         if(discover&&!discovery.valid())capsMenu.features|=discoverFeatures(fgAvailable,background);
+#ifndef _WIN32
+        showStartup(splash::Stage::Vulkan);
+#endif
         configure(d.opt);
         if(profile||window)startWarmup();
         startup.step("render targets");
@@ -249,9 +377,13 @@
         // Keep all common pipelines and NGX creation on the loading side
         // of the boundary. The first submitted world uses its final targets.
         for(auto& worker:compilers)if(worker.valid())worker.wait();
+#ifndef _WIN32
+        showStartup(splash::Stage::Scene);
+#endif
         startup.step("profile and pipelines ready");
     }
     unsigned discoverFeatures(bool fgAvailable,bool verify=false){
+#ifdef _WIN32
         unsigned features=sr.discover(d);
         if(features&&verify){
             StartupTimer timer;
@@ -273,6 +405,9 @@
             if(fg&&!update)features|=menu::Frame2x|(maxFrames>=3?menu::Frame4x:0);
         }
         return features;
+#else
+        return 0;
+#endif
     }
     // The logical UE2 viewport can stay the same while Windows changes the
     // presentation surface. Keep resources, NGX, descriptors and settings alive.
@@ -286,12 +421,21 @@
         ready.clear();backbuffers.clear();swap=nullptr;
     }
     bool prepareSwapchain(){
+#ifdef _WIN32
         RECT rc{};
         if(IsIconic(handle)||!GetClientRect(handle,&rc)||rc.right<=0||rc.bottom<=0){
             rebuild=true;
             return false;
         }
         VkExtent2D client={uint32_t(rc.right),uint32_t(rc.bottom)};
+#else
+        int width=0,height=0;
+        if(!SDL_GetWindowSizeInPixels(handle,&width,&height)||width<1||height<1){
+            rebuild=true;
+            return false;
+        }
+        VkExtent2D client={uint32_t(width),uint32_t(height)};
+#endif
         if(swap&&!lost&&!rebuild&&lastClient.width==client.width&&lastClient.height==client.height)return true;
         rebuild=true;
         VK_CHECK(d.QueueWaitIdle(queue));
@@ -299,9 +443,7 @@
         if(lost){
             if(window)destroyWindow(d.instance,window,nullptr);
             window=nullptr;
-            VkWin32SurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-            ci.hwnd=handle;ci.hinstance=GetModuleHandleW(nullptr);
-            VK_CHECK(INST(CreateWin32SurfaceKHR)(d.instance,&ci,nullptr,&window));
+            createWindowSurface(handle);
             lost=false;
         }
         VkSurfaceCapabilitiesKHR limits{};
@@ -310,7 +452,7 @@
             lost=true;return false;
         }
         VK_CHECK(capsResult);
-        require(limits.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_DST_BIT,"No transfer to Win32 surface");
+        require(limits.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_DST_BIT,"No transfer to presentation surface");
         VkExtent2D actual=limits.currentExtent;
         if(actual.width==UINT32_MAX){
             actual.width=std::clamp(client.width,limits.minImageExtent.width,limits.maxImageExtent.width);
@@ -339,6 +481,9 @@
         VkSwapchainCreateInfoKHR sw{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
         sw.surface=window;sw.minImageCount=limits.minImageCount+1;
         if(limits.maxImageCount)sw.minImageCount=std::min(sw.minImageCount,limits.maxImageCount);
+#ifndef _WIN32
+        blueFirst=format==VK_FORMAT_B8G8R8A8_UNORM;
+#endif
         sw.imageFormat=format;sw.imageColorSpace=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         hdrActive=d.opt.hdr&&hdrCapable;
         if(hdrActive){
@@ -352,6 +497,8 @@
         }
         sw.imageExtent=actual;sw.imageArrayLayers=1;sw.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         sw.preTransform=limits.currentTransform;sw.compositeAlpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        if(!(limits.supportedCompositeAlpha&sw.compositeAlpha))
+            sw.compositeAlpha=VkCompositeAlphaFlagBitsKHR(limits.supportedCompositeAlpha&-limits.supportedCompositeAlpha);
         sw.presentMode=VK_PRESENT_MODE_FIFO_KHR;sw.clipped=VK_TRUE;
         // FIFO would pace every intermediate to a separate refresh (30
         // game ticks/s at 60 Hz with 2x FG). Mailbox preserves tear-free
@@ -377,7 +524,10 @@
             created=d.CreateSwapchainKHR(d.id,&sw,nullptr,&swap);
         }
         if(hdrActive&&created!=VK_SUCCESS&&created!=VK_ERROR_OUT_OF_DATE_KHR&&created!=VK_ERROR_SURFACE_LOST_KHR){
-            sw.imageFormat=format;sw.imageColorSpace=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    #ifndef _WIN32
+        blueFirst=format==VK_FORMAT_B8G8R8A8_UNORM;
+#endif
+        sw.imageFormat=format;sw.imageColorSpace=VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
             hdrActive=false;
             created=d.CreateSwapchainKHR(d.id,&sw,nullptr,&swap);
         }
@@ -395,7 +545,7 @@
         for(auto& handle:ready)VK_CHECK(d.CreateSemaphore(d.id,&sem,nullptr,&handle));
         imageExtent=actual;lastClient=client;rebuild=false;
         ++swapchainBuilds;
-        log("Win32 Vulkan swapchain %ux%u, %u images (generation %u)",actual.width,actual.height,count,swapchainBuilds);
+        log("Vulkan swapchain %ux%u, %u images (generation %u)",actual.width,actual.height,count,swapchainBuilds);
         log("Presentation mode %s",sw.presentMode==VK_PRESENT_MODE_MAILBOX_KHR?"Mailbox":"FIFO");
         return true;
     }
@@ -405,6 +555,7 @@
         useSR=opts.resolution!=Quality::Off;
         require(menu::supported(capsMenu,settings()),"Unsupported active settings");
         size={d.width,d.height,1};
+#ifdef _WIN32
         if(useSR){
             begin();bool readySR=sr.setup(d,cmd);submit();require(readySR,"Temporal reconstruction initialization failed");
             if(opts.generation){
@@ -417,6 +568,9 @@
             require(surface(d,hudDepth,sr.full,depthFormat,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,zAspect)
                     &&surface(d,hudMotion,sr.full,motionFormat,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,colorAspect),"HUD targets");
         }
+#else
+        require(!useSR&&!opts.generation,"Reconstruction unavailable on this platform");
+#endif
         constexpr auto input=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         require(surface(d,color,size,rgba,input|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_STORAGE_BIT,colorAspect)
             &&surface(d,z,size,depthFormat,input|VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,zAspect)

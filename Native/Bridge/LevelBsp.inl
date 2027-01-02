@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Read-only UT2004 package reader for the static ray scene. This header
-// belongs at global scope in the v3374 Win64 bridge.
+// belongs at global scope in the v3374 bridge.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -238,13 +238,20 @@ inline std::filesystem::path mapPath(const std::wstring& name) {
 }
 
 #ifndef UTVK_PACKAGE_TEST
+inline const FArray* nameTable() {
+#ifdef _WIN32
+    return urgl_win64::gImports.names;
+#else
+    return &FNameNames;
+#endif
+}
 inline void* levelToken(UViewport* vp) {
     auto* actor=vp?ReadOffset<void*>(vp,kViewportActorOffset):nullptr;
     return actor?ReadOffset<void*>(actor,kActorLevelOffset):nullptr;
 }
 inline std::wstring mapName(UViewport* vp) {
     const auto* object=levelToken(vp);
-    const auto* names=urgl_win64::gImports.names;
+    const auto* names=nameTable();
     if (!object || !names || !names->Data) return {};
     for(int depth=0;depth<8;++depth) {
         const auto* outer=ReadOffset<void*>(object,kUObjectOuterOffset);

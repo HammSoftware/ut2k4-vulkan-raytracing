@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 // Standalone Win32 regression test. Run through Native/test_fullscreen.py only.
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
 #include <vector>
 #include "../WinUtil.h"
+#include "../Startup.h"
 
 // WinUtil.cpp also contains the DLL entry point. This program never loads UE2.
 bool RegisterVulkanDevice() { return false; }
@@ -14,6 +16,7 @@ bool RegisterVulkanDevice() { return false; }
 namespace {
 using utvk::platform::FitFullscreen;
 const char* desktop;
+const char* station;
 unsigned moves, sizes;
 bool activated, fitting;
 
@@ -22,15 +25,16 @@ void check(bool ok, const char* message) {
 }
 
 void verifyIsolation() {
-    char thread[256]{}, input[256]{};
+    char thread[256]{}, name[256]{};
     DWORD bytes = 0;
-    HDESK active = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    check(active != nullptr, "Cannot verify input desktop");
-    bool ok = GetUserObjectInformationA(active, UOI_NAME, input, sizeof(input), &bytes) &&
-        GetUserObjectInformationA(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, thread, sizeof(thread), &bytes) &&
-        !std::strcmp(desktop, thread) && _stricmp(input, thread);
-    CloseDesktop(active);
-    check(ok, "Test desktop is not separate and inactive");
+    USEROBJECTFLAGS flags{};
+    const auto windowStation=GetProcessWindowStation();
+    check(GetUserObjectInformationA(windowStation,UOI_FLAGS,&flags,sizeof(flags),&bytes) &&
+          !(flags.dwFlags & WSF_VISIBLE) &&
+          GetUserObjectInformationA(windowStation,UOI_NAME,name,sizeof(name),&bytes) &&
+          !std::strcmp(station,name) && _stricmp(name,"WinSta0") &&
+          GetUserObjectInformationA(GetThreadDesktop(GetCurrentThreadId()),UOI_NAME,thread,sizeof(thread),&bytes) &&
+          !std::strcmp(desktop,thread),"Test desktop is not on the private noninteractive station");
 }
 
 LRESULT CALLBACK watch(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
@@ -78,12 +82,10 @@ void fit(HWND h, bool change) {
     }
 }
 
-void startupTest() {
-    constexpr int width = 1024, height = 256;
+void startupTest(int width, int height, const char* output=nullptr) {
+    using namespace utvk::splash;
     Hidden popup(WS_POPUP, {0, 0, width, height});
     void* startup = nullptr;
-    utvk::platform::StartupBackground(startup, popup.h);
-    check(startup == popup.h, "Viewport erase handler not attached");
     HDC dc = CreateCompatibleDC(nullptr);
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -99,31 +101,69 @@ void startupTest() {
     SetTextColor(dc, RGB(255, 0, 0));
     SetTextAlign(dc, TA_RIGHT | TA_BOTTOM);
     SetBkMode(dc, OPAQUE);
-    for (bool initializing : {true,false}) {
+    for (unsigned phase=0;phase<=4;++phase) {
+        const bool initializing=phase<4;
+        if (initializing) {
+            utvk::platform::StartupBackground(startup, popup.h,Stage(phase));
+            check(startup == popup.h, "Viewport erase handler not attached");
+        } else utvk::platform::StartupBackground(startup,nullptr);
         check(PatBlt(dc, 0, 0, width, height, WHITENESS), "Cannot clear test bitmap");
         auto erased = SendMessageW(popup.h, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc), 0);
         GdiFlush();
         check((erased != 0) == initializing, "Incorrect erase handler result");
         check(GetCurrentObject(dc, OBJ_FONT) == font && GetTextColor(dc) == RGB(255, 0, 0) &&
             GetTextAlign(dc) == (TA_RIGHT | TA_BOTTOM) && GetBkMode(dc) == OPAQUE, "Startup changed DC state");
-        int left = width, top = height, right = -1, bottom = -1;
+        auto expected=render(width,height,"int",Stage(phase));
+        int left = width, top = height, right = -1, bottom = -1, green=0;
         for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
             DWORD rgb = static_cast<const DWORD*>(bits)[y * width + x] & 0xFFFFFFu;
             if (!initializing) check(rgb == 0xFFFFFFu, "Startup drawing persisted after detach");
-            if (!rgb || !initializing) continue;
-            left = min(left, x); right = max(right, x);
-            top = min(top, y); bottom = max(bottom, y);
+            if (!initializing) continue;
+            auto pixel = expected[y*width+x];
+            check(rgb == ((pixel & 255) << 16 | (pixel & 0xff00) | ((pixel >> 16) & 255)), "Incorrect startup pixels");
+            if (pixel == detail::mint) ++green;
+            if ((rgb & 255)<100) continue;
+            left = std::min(left, x); right = std::max(right, x);
+            top = std::min(top, y); bottom = std::max(bottom, y);
         }
         if (initializing) {
-            check(right - left > 40 && right - left < width / 2 && bottom - top > 5 &&
-                bottom - top < height / 2, "Expected loading text on black");
-            check(abs(left + right - width) < 16 && abs(top + bottom - height) < 16, "Loading text not centered");
+            check(green>50 && left>0 && right<width-1 && top>0 && bottom<height-1 && right-left>60 &&
+                  bottom-top>50,"Clipped or missing splash");
+            check(abs(left+right-width)<8 && abs(top+bottom-height)<height/10,"Splash not centered");
+            if (output && !phase) {
+                std::ofstream file(output,std::ios::binary);
+                BITMAPFILEHEADER header{};
+                header.bfType=0x4d42;
+                header.bfOffBits=sizeof(header)+sizeof(info.bmiHeader);
+                header.bfSize=header.bfOffBits+width*height*4;
+                file.write(reinterpret_cast<const char*>(&header),sizeof(header));
+                file.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(info.bmiHeader));
+                file.write(static_cast<const char*>(bits),width*height*4);
+                check(file.good(),"Preview write failed");
+            }
         }
-        utvk::platform::StartupBackground(startup, nullptr);
     }
     SelectObject(dc, old);
     DeleteObject(image);
     DeleteDC(dc);
+}
+
+void captions() {
+    using namespace utvk::splash;
+    check(render(0,128,"int").empty() && render(40000,40000,"int").empty(), "Invalid size");
+    check(render(640,480,nullptr)==render(640,480,"???"),"English fallback failed");
+    check(render(640,480,"det")==render(640,480,L"DeT"),"Mixed case language code failed");
+    for (auto& lang : detail::translations) {
+        check(&detail::translation(lang.code)==&lang,"Invalid language key");
+        for (unsigned i=0;i<4;++i) {
+            auto image=render(640,480,lang.code,Stage(i));
+            check(!image.empty(),"Missing splash image");
+            int bright=0;
+            for (int y=330;y<480;++y) for (int x=0;x<640;++x)
+                if ((image[y*640+x]&255)>128) ++bright;
+            check(bright>35,"Missing translation");
+        }
+    }
 }
 
 void monitorTest(RECT target, std::ofstream& log) {
@@ -167,8 +207,9 @@ BOOL CALLBACK collect(HMONITOR, HDC, LPRECT rect, LPARAM destination) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2 || std::strncmp(argv[1], "VkFullscreen_", 13)) return 2;
-    desktop = argv[1];
+    if (argc != 3 || std::strncmp(argv[2], "HammTest_", 9)) return 2;
+    station=argv[1];
+    desktop=argv[2];
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     std::ofstream log("fullscreen.log");
     try {
@@ -179,13 +220,16 @@ int main(int argc, char** argv) {
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.lpszClassName = L"FitTest";
         check(RegisterClassW(&cls) != 0, "Window class registration failed");
-        startupTest();
+        captions();
+        startupTest(1024,256);
+        startupTest(641,481);
+        startupTest(1920,1080,"startup.bmp");
         std::vector<RECT> monitors;
         check(EnumDisplayMonitors(nullptr, nullptr, collect, reinterpret_cast<LPARAM>(&monitors)) &&
             !monitors.empty(), "No monitor available");
         for (auto rect : monitors) monitorTest(rect, log);
         verifyIsolation();
-        log << "PASS: centered loading text on black, DC state and detach, exact client, stable repeat, resize, move, hidden and inactive, excluded window styles.\n";
+        log << "PASS: 20 languages, four startup phases, RGBA and GDI pixels, DC state and detach, exact client, stable repeat, resize, move, hidden and inactive, excluded window styles.\n";
         return 0;
     } catch (const std::exception& e) {
         log << "FAIL: " << e.what() << '\n';

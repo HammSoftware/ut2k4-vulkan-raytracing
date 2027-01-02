@@ -26,7 +26,7 @@ var bool bReady, bUpdating;
 static function bool HasDriver()
 {
     local class<RenderDevice> Driver;
-    if (!PlatformIsWindows() || !PlatformIs64Bit())
+    if (!PlatformIs64Bit())
         return False;
     Driver = class<RenderDevice>(DynamicLoadObject("VulkanDrv.VulkanRenderDevice",class'Class',True));
     return Driver != None;
@@ -305,7 +305,7 @@ function Populate()
             Status.Caption = "Select Vulkan under Display and restart UT2004.";
     }
     else if (S.Features == 0)
-        Status.Caption = "This driver reports no supported features.";
+        Status.Caption = "Vulkan active at native resolution.";
     else
         Status.Caption = "Active Vulkan settings";
     Loaded = S;
@@ -323,7 +323,10 @@ function Populate()
     SetAvailable(Cones,HasLook && S.GI==1);
     SetAvailable(HDR,HasHDR==1);
 
-    ProviderLabels(S.Vendor);
+    if ((S.Features & 127) != 0)
+        ProviderLabels(S.Vendor);
+    else
+        ProviderLabels(0);
     Scaling.ResetComponent();
     Scaling.AddItem("Off",,"0");
     if ((S.Features & 1) != 0)  Scaling.AddItem("Quality",,"1");
@@ -520,7 +523,7 @@ defaultproperties
     Begin Object Class=moCheckBox Name=HDRControl
         Caption="HDR output"
         CaptionWidth=0.79
-        Hint="Use 16-bit scRGB on compatible displays. Enable HDR in Windows first."
+        Hint="Use 16-bit scRGB on compatible displays. Enable HDR in the operating system first."
         WinTop=0.562
         WinLeft=0.545
         WinWidth=0.37

@@ -1,0 +1,59 @@
+Vulkan for UT2K4 | macOS | Hamm Software
+
+Für Intel- und Apple-Silicon-Macs ab macOS 12 mit Metal und OldUnreal
+UT2004 Patch 3374 RC3. MoltenVK liegt bei. Diese experimentelle Version
+rendert in nativer Auflösung. Getestet wurde die Intel-Grafik.
+
+WICHTIG
+
+Die Original-App prüft den Herausgeber von Erweiterungen. Verwende eine
+separate Entwicklungskopie. Die lokale Signatur ersetzt bei dieser Kopie
+die Signatur des Herausgebers. Die Kopie hat keinen gehärteten Laufzeit-
+schutz wie das Original. Lass das Original unverändert. Verwende nur
+ein vertrauenswürdiges Archiv und vergleiche die SHA-256-Prüfsumme mit
+dem Release. Du brauchst weder Installer noch Administratorrechte.
+Falls das Signieren fehlschlägt oder dein Mac die Kopie blockiert,
+verwende die Original-App mit den alten Einstellungen wie unten erklärt.
+
+INSTALLIEREN
+
+1. Starte die originale UT2004.app einmal und beende sie. Lass sie unter
+   Programme liegen. Entpacke die ZIP-Datei. Drücke im Finder Umschalt+
+   Befehl+G und öffne ~/Library/Application Support/UT2004/System/
+   Sichere UT2004.ini als Kopie. Beide Apps verwenden diese Datei.
+2. Kopiere UT2004.app aus Programme in deinen Benutzerordner (Umschalt+
+   Befehl+H). Nenne die KOPIE UT2004 Vulkan. Der vollständige Dateiname
+   muss UT2004 Vulkan.app sein.
+3. Klicke mit der rechten Maustaste auf die Kopie und wähle Paketinhalt
+   zeigen. Kopiere VulkanDrv.dylib und libMoltenVK.dylib aus Driver in
+   Contents/MacOS. Kopiere VulkanMenu.u in Contents/Resources/System.
+4. Öffne Terminal. Führe die beiden Zeilen einzeln aus. Sie signieren
+   und prüfen ausschließlich deine Kopie.
+
+codesign --force --sign - --timestamp=none --preserve-metadata=entitlements "$HOME/UT2004 Vulkan.app"
+codesign --verify --deep --strict --verbose "$HOME/UT2004 Vulkan.app"
+
+5. Erst nach erfolgreicher Prüfung geht es weiter. Öffne die ursprüngliche
+   UT2004.ini in einem Texteditor für reinen Text. Ersetze in [Engine.Engine]
+   nur diese beiden aktiven Einträge. Lass [Editor.EditorEngine] unverändert.
+
+RenderDevice=VulkanDrv.VulkanRenderDevice
+GUIController=VulkanMenu.MenuController
+
+6. Speichere die Datei und starte UT2004 Vulkan.app aus deinem Benutzerordner.
+   Du siehst den neuen Ladebildschirm und unter Einstellungen den Reiter Vulkan.
+
+AKTUALISIEREN
+
+Beende das Spiel und ersetze alle drei Dateien in der Kopie wie in Schritt 3.
+Wiederhole Schritt 4 und öffne die Kopie. Behalte die ursprüngliche Sicherung.
+Prüfe bei einer neuen OldUnreal-Version zuerst die Kompatibilität.
+
+DEINSTALLIEREN ODER STARTPROBLEME BEHEBEN
+
+Beende das Spiel und stelle die zwei alten INI-Einträge aus der Sicherung
+wieder her. Lege nur die Kopie UT2004 Vulkan.app in den Papierkorb und
+öffne die Original-App. Die optionalen Einstellungen und Protokolle neben
+der INI heißen VulkanDrv.ini, VulkanLook.ini, VKDriver.log und VulkanBackend.log.
+
+Hilfe gibt es auf https://github.com/HammSoftware/ut2k4-vulkan-raytracing

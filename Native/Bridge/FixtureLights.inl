@@ -100,11 +100,13 @@ inline void appendFixtureLights(const LevelPackage& map,RayMaterials& detail){
         if(id=="GridPlate"&&folder=="JumpPad"&&root=="EpicParticles")plate=ref;
         if(id=="WhiteStreak01aw"&&folder=="Beams"&&root=="EpicParticles")streak=ref;
     }
-    const bool lab=tank&&lava&&!_wcsicmp(map.path.stem().c_str(),L"DM-Insidious");
+    const bool lab=tank&&lava&&!_wcsicmp(map.path.stem().wstring().c_str(),L"DM-Insidious");
     // Each run is a continuous strip, even where level batching has
     // combined several spans into a single static mesh. Keep its wash
     // just in front of the lens rather than inside the opaque housing.
-    if(!_wcsicmp(map.path.stem().c_str(),L"CTF-Paydor-Alpha-2")){
+    const auto levelName=map.path.stem().wstring();
+    if(!_wcsicmp(levelName.c_str(),L"CTF-Paydor-Alpha-2")||
+       !_wcsicmp(levelName.c_str(),L"CTF-Paydor-Alpha-3")){
         auto led=[&](float x,float y,float z,bool blue){
             if(detail.lights.size()<RayMaterials::maxLights)
                 detail.lights.push_back({{x,y,z},blue?154.f:125.f,
