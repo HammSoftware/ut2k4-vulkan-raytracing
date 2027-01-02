@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <string_view>
 #include <vector>
+#if defined(_WIN32) && !defined(UTVK_VERSION_WIDE)
+#include "VulkanVersion.h"
+#endif
 
 // The same startup image renders before the game's UI is available on all
 // platforms. No access to game assets, font libraries, timers or other windows.
@@ -110,6 +117,52 @@ public:
         }
     }
 
+    void version() const {
+        // The build supplies the same VERSION string as VULKANVERSION. Draw
+        // our own small monoline numerals so a release needs no new artwork.
+        constexpr std::wstring_view text = L"v" UTVK_VERSION_WIDE;
+        struct Point { int x,y; };
+        static const std::initializer_list<Point> strokes[] = {
+            {{3,0},{5,0},{7,1},{8,4},{8,8},{7,11},{5,12},{3,12},{1,11},{0,8},{0,4},{1,1},{3,0}},
+            {{1,3},{5,0},{5,12}},
+            {{0,2},{2,0},{6,0},{8,2},{8,4},{7,6},{1,10},{0,12},{8,12}},
+            {{0,1},{2,0},{8,0},{3,5},{6,5},{8,7},{8,10},{6,12},{2,12},{0,11}},
+            {{8,9},{0,9},{6,0},{6,12}},
+            {{8,0},{1,0},{0,6},{2,5},{6,5},{8,7},{8,10},{6,12},{1,12}},
+            {{7,0},{4,0},{2,1},{0,4},{0,10},{2,12},{6,12},{8,10},{8,7},{6,5},{2,5},{0,7}},
+            {{0,0},{8,0},{2,12}},
+            {{2,0},{6,0},{8,2},{8,4},{6,6},{2,6},{0,8},{0,10},{2,12},{6,12},{8,10},{8,8},{6,6},{2,6},{0,4},{0,2},{2,0}},
+            {{1,12},{4,12},{6,11},{8,8},{8,2},{6,0},{2,0},{0,2},{0,5},{2,7},{6,7},{8,5}},
+            {{0,3},{4,12},{8,3}}, // v
+            {{1,11},{1,12}}       // .
+        };
+        auto advance = [](wchar_t c) { return c==L'.' ? 5 : 11; };
+        int length = -3;
+        for (auto c : text) length+=advance(c);
+        float left=(w-length*scale)*.5f;
+        const float top=h*.5f+74*scale;
+        for (auto c : text) {
+            const auto& stroke=strokes[c==L'v' ? 10 : c==L'.' ? 11 : c-L'0'];
+            const int right=std::min(w,int(left+(advance(c)-2)*scale+1));
+            const int bottom=std::min(h,int(top+13*scale+1));
+            for (int y=std::max(0,int(top-scale-1));y<bottom;++y)
+                for (int x=std::max(0,int(left-scale-1));x<right;++x) {
+                    float nearest=100;
+                    for (auto p=stroke.begin()+1;p!=stroke.end();++p) {
+                        const auto a=p[-1], b=*p;
+                        const float dx=(x+.5f-left)/scale-a.x, dy=(y+.5f-top)/scale-a.y;
+                        const int u=b.x-a.x, v=b.y-a.y;
+                        const float t=std::clamp((dx*u+dy*v)/(u*u+v*v),0.f,1.f);
+                        const float rx=dx-u*t, ry=dy-v*t;
+                        nearest=std::min(nearest,rx*rx+ry*ry);
+                    }
+                    const float coverage=std::clamp(.5f+scale*(.78f-std::sqrt(nearest)),0.f,1.f);
+                    blend(pixels[y*w+x],rgba(127,183,181),unsigned(coverage*256));
+                }
+            left+=advance(c)*scale;
+        }
+    }
+
     void steps(unsigned stage) const {
         const int unit=std::max(1,int(scale*100+.5f)), gap=std::max(1,int(scale*5+.5f));
         const int left=(w-4*unit+gap)/2, top=h/2+int(scale*114);
@@ -124,6 +177,30 @@ public:
 };
 } // namespace detail
 
+// An HDR swapchain takes linear RGBA16F. Match the 160-nit UI white in
+// display.comp before the renderer has finished warming up its pipelines.
+inline void writeScRGB(const std::vector<std::uint32_t>& pixels, std::uint16_t* out) {
+    static const auto channels=[] {
+        std::array<std::uint16_t,256> table{};
+        for (unsigned i=1;i<table.size();++i) {
+            const double s=i/255.;
+            const double linear=s<=.04045 ? s/12.92 : std::pow((s+.055)/1.055,2.4);
+            // All nonzero channels are normal half floats. frexp returns a
+            // significand in [0.5, 1), including the implicit leading bit.
+            int e=0;
+            const double m=std::frexp(2*linear,&e);
+            table[i]=std::uint16_t(((e+14)<<10)+std::lround((2*m-1)*1024));
+        }
+        return table;
+    }();
+    for (auto p:pixels) {
+        *out++=channels[p&255];
+        *out++=channels[(p>>8)&255];
+        *out++=channels[(p>>16)&255];
+        *out++=0x3c00; // opaque
+    }
+}
+
 // Top-down RGBA8 bytes. The progress marks denote phases, never estimated time.
 inline std::vector<std::uint32_t> render(int width, int height, const char* language,
                                        Stage stage=Stage::Game) noexcept {
@@ -135,6 +212,7 @@ inline std::vector<std::uint32_t> render(int width, int height, const char* lang
         frame.emblem();
         frame.label(detail::title,-2,detail::rgba(238,244,251));
         frame.label(detail::credit,46,detail::rgba(169,185,203));
+        frame.version();
         frame.steps(unsigned(stage));
         frame.label(detail::translation(language).captions[unsigned(stage)],150,detail::rgba(197,214,228));
         return pixels;

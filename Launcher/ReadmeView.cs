@@ -208,8 +208,26 @@ namespace Hamm {
             foreach(Color c in new[]{Ink.White,Ink.Grey,Ink.Mint,Ink.Hint})
                 r.Append(@"\red").Append(c.R).Append(@"\green").Append(c.G).Append(@"\blue").Append(c.B).Append(';');
             r.Append('}');
+            // The narrow installer pane displays each table row as one
+            // labelled entry. Preserve raw text in the activity log.
+            string[] headings=null;
             foreach(string raw in source.Split('\n')) {
                 string line=raw.Trim();
+                if(!plain && line.Length>2 && line.StartsWith("|") && line.EndsWith("|")) {
+                    string[] cells=line.Substring(1,line.Length-2).Split('|');
+                    for(int i=0;i<cells.Length;i++)cells[i]=cells[i].Trim();
+                    if(headings==null) { headings=cells; continue; }
+                    if(Regex.IsMatch(cells[0],@"^:?-{3,}:?$"))continue;
+                    if(cells.Length==headings.Length) {
+                        var entry=new StringBuilder(cells[0].StartsWith("[")?cells[0]:"**"+cells[0]+"**");
+                        for(int i=1;i<cells.Length;i++) {
+                            entry.Append("  ·  ");
+                            if(cells.Length>2)entry.Append(headings[i]).Append(" ");
+                            entry.Append(cells[i]);
+                        }
+                        line=entry.ToString();
+                    }
+                } else headings=null;
                 // The embedded fallback also contains the GitHub screenshot gallery.
                 if(line.Length==0 || (!plain && line.StartsWith("![")))continue;
                 r.Append(@"\pard\plain\f0\fs23\cf2\ri180\sa155 ");

@@ -1,6 +1,6 @@
 # Native Linux and macOS builds
 
-These are manual packages for [OldUnreal UT2004 patch 3374 RC3](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3). There is no installer. Both use the game's SDL3 and the same renderer, shader bytecode and UnrealScript menu as Windows. They render at native resolution. The optional scaling and frame generation SDKs are currently Windows-only. Ray queries need device support. The Mac build presents a Metal view via MoltenVK.
+These are manual packages for [OldUnreal UT2004 patch 3374 RC3](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3). There is no installer. Both use the game's SDL3 and the same renderer, shader bytecode and UnrealScript menu as Windows. Both Linux and macOS render at native resolution. Linux supports ray tracing on GPUs with Vulkan ray queries. The Mac build uses Metal through MoltenVK 1.4.2, which lacks ray queries. See [platform support](../../README.md#platform-support) for the full comparison.
 
 | Package | English | Deutsch |
 | --- | --- | --- |

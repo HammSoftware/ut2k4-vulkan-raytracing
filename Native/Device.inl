@@ -291,14 +291,20 @@
 #ifndef _WIN32
     bool blueFirst{};
     void showStartup(splash::Stage stage){
-        if(!swap||rebuild||lost||hdrActive)return;
+        if(!swap||rebuild||lost)return;
         // Use the swapchain before pipeline warmup. No SDL renderer, OS
         // overlay, extra window or artificial delay on the game thread.
         auto pixels=splash::render(imageExtent.width,imageExtent.height,gameLanguage(),stage);
         if(pixels.empty())return;
-        if(blueFirst)for(auto& p:pixels)
-            p=(p&0xff00ff00u)|((p&255u)<<16)|((p>>16)&255u);
-        staging.write(d,pixels.data(),pixels.size()*4,VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        constexpr auto usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if(hdrActive){
+            staging.ensure(d,pixels.size()*8,usage);
+            splash::writeScRGB(pixels,static_cast<uint16_t*>(staging.mapped));
+        }else{
+            if(blueFirst)for(auto& p:pixels)
+                p=(p&0xff00ff00u)|((p&255u)<<16)|((p>>16)&255u);
+            staging.write(d,pixels.data(),pixels.size()*4,usage);
+        }
         uint32_t index{};
         auto result=d.AcquireNextImageKHR(d.id,swap,100'000'000ull,acquired[0],VK_NULL_HANDLE,&index);
         if(result==VK_TIMEOUT||result==VK_NOT_READY)return;

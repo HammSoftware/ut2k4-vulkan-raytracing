@@ -68,8 +68,13 @@ def windows(pid, handle, children=False):
         return True
 
     enumerate_windows = user.EnumChildWindows if children else user.EnumDesktopWindows
+    c.set_last_error(0)
     if not enumerate_windows(handle, collect, None) and not children:
-        raise c.WinError(c.get_last_error())
+        # The isolated desktop can still be empty while the first window
+        # is being created. The caller polls until its startup deadline.
+        error = c.get_last_error()
+        if error or found:
+            raise c.WinError(error)
     return found
 
 
@@ -316,7 +321,9 @@ def check_dialogs(name, proc, desk, main):
         raise RuntimeError('Expected one WinForms RichTextBox in Readme')
     document = window_text(rich[0])
     if (len(document.splitlines()) < 2 or document.startswith(r'{\rtf')
-            or 'native Vulkan' not in document or 'docs/screenshots/' in document
+            or 'runs natively inside UT2004' not in document or 'docs/screenshots/' in document
+            or 'GPU support' not in document or 'Frame generation NVIDIA 2× or 4×' not in document
+            or '| ---' in document or '| Radeon' in document
             or '## Install' in document or '**Launch game**' in document):
         raise RuntimeError('Readme is empty or displays unparsed markup')
     check_reader(name, fields, rich[0])
@@ -534,7 +541,9 @@ def check_window(exe, online, name, desk, recovery=None):
             buttons = sorted(t for _, t, cls in controls if '.BUTTON.' in cls.upper())
             expected = ['About','Patch info','Browse…','Refresh','View log','Launch game','Launch Lab','Check for updates']
             driver = next((t for t in buttons if t in ('Update', 'Install…')), 'Install')
-            expected += ['Uninstall'] * 3 + [driver, 'Install', 'Upgrade' if 'Upgrade' in buttons else 'Install']
+            # Driver, NVIDIA, AMD/Intel and test map each own a button pair.
+            expected += ['Uninstall'] * 4 + [driver, 'Install', 'Install',
+                                             'Upgrade' if 'Upgrade' in buttons else 'Install']
             if buttons != sorted(expected):
                 stable = 0
                 continue

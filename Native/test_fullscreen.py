@@ -22,9 +22,11 @@ def build(work):
         creationflags=subprocess.CREATE_NO_WINDOW, encoding="utf-8").strip()
     if not vs:
         raise RuntimeError("Visual C++ x64 compiler required")
+    version = (native.parent / "VERSION").read_text(encoding="utf-8-sig").strip()
+    (work / "VulkanVersion.h").write_text(f'#define UTVK_VERSION_WIDE L"{version}"\n', encoding="ascii")
     (work / "compile.cmd").write_text(r"""@echo off
 call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
-cl.exe /nologo /EHsc /W4 /std:c++17 /O2 /MT /utf-8 /Fe:Fullscreen.exe "%BRIDGE%\StreamTests\fullscreen.cpp" "%BRIDGE%\WinUtil.cpp" user32.lib
+cl.exe /nologo /EHsc /W4 /std:c++17 /O2 /MT /utf-8 /I. /Fe:Fullscreen.exe "%BRIDGE%\StreamTests\fullscreen.cpp" "%BRIDGE%\WinUtil.cpp" user32.lib
 """, encoding="ascii")
     subprocess.run([os.environ["COMSPEC"], "/d", "/c", "compile.cmd"], cwd=work, check=True,
                    env=dict(os.environ, VSROOT=vs, BRIDGE=str(native / "Bridge")),

@@ -150,6 +150,11 @@ void startupTest(int width, int height, const char* output=nullptr) {
 
 void captions() {
     using namespace utvk::splash;
+    std::array<std::uint16_t,12> linear{};
+    writeScRGB({0xff0000ffu,0xff00ff00u,0xff800000u},linear.data());
+    check(linear==std::array<std::uint16_t,12>{
+        0x4000,0,0,0x3c00, 0,0x4000,0,0x3c00, 0,0,0x36e8,0x3c00},
+        "Wrong scRGB startup brightness or channel order");
     check(render(0,128,"int").empty() && render(40000,40000,"int").empty(), "Invalid size");
     check(render(640,480,nullptr)==render(640,480,"???"),"English fallback failed");
     check(render(640,480,"det")==render(640,480,L"DeT"),"Mixed case language code failed");
@@ -158,6 +163,15 @@ void captions() {
         for (unsigned i=0;i<4;++i) {
             auto image=render(640,480,lang.code,Stage(i));
             check(!image.empty(),"Missing splash image");
+            // Version sits between the credit and progress marks at 0.78x.
+            int first=640,last=-1;
+            for (int y=293;y<312;++y) for (int x=0;x<640;++x)
+                if (((image[y*640+x]>>8)&255)>96) {
+                    first=std::min(first,x); last=std::max(last,x);
+                }
+            const int digits=int(std::wstring_view(UTVK_VERSION_WIDE).size())-2;
+            check(abs(first+last-639)<6 && abs(last-first-int((18+11*digits)*.78f))<5,
+                  "Release number missing, truncated or off center");
             int bright=0;
             for (int y=330;y<480;++y) for (int x=0;x<640;++x)
                 if ((image[y*640+x]&255)>128) ++bright;
