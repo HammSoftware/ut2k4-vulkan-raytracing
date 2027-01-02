@@ -549,6 +549,17 @@ def check_window(exe, online, name, desk, recovery=None):
                 continue
             stable += 1
             if stable >= 10:
+                # The managed launcher should run natively on both Windows 11
+                # architectures, even when the x64 game needs emulation.
+                query = iso.api(iso.kernel, 'IsWow64Process2', BOOL, HANDLE, ptr, ptr)
+                emulated, native = c.c_ushort(), c.c_ushort()
+                query(proc.process, c.byref(emulated), c.byref(native))
+                if native.value == 0xAA64 and sys.getwindowsversion().build < 26100 and emulated.value == 0x8664:
+                    print('Windows before 24H2 runs the AnyCPU installer under x64 emulation')
+                elif emulated.value or native.value not in (0x8664, 0xAA64):
+                    raise RuntimeError(f'Unexpected launcher architecture {emulated.value:#x} on {native.value:#x}')
+                else:
+                    print('Native installer process on', 'x64' if native.value == 0x8664 else 'Arm64')
                 check_layout(main, controls)
                 if recovery is not None:
                     check_recovery(name, proc, desk, main, controls, exe.parent, recovery)

@@ -62,7 +62,9 @@ $attrs=Join-Path $out 'Version.cs'
 [assembly: System.Reflection.AssemblyFileVersion("$v.0")]
 [assembly: System.Reflection.AssemblyInformationalVersion("$v")]
 "@,[Text.Encoding]::ASCII)
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warn:4 `
+# Opt in to the native Arm64 CLR on Windows 11 24H2+ via Hamm.manifest.
+# The renderer must still match the x64 UT2004 process.
+& $compiler /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /warn:4 `
     "/resource:$PSScriptRoot\..\README.md,README.md" "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" `
     /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Security.dll `
     /reference:System.IO.Compression.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll `

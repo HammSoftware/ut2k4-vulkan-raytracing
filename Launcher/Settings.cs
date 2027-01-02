@@ -19,7 +19,7 @@ namespace Hamm {
         internal static Component[] List() {
             return new[] {
                 new Component("Driver","Vulkan driver",
-                    "For build 3374 Win64. Select Vulkan in the game's settings.",
+                    "For UT2004 3374 x64. Select Vulkan in the game's settings.",
                     @"System\VulkanDrv.dll",@"System\VulkanMenu.u"),
                 new Component("DLSS","NVIDIA DLSS runtime","Enable DLSS, DLAA and NVIDIA Frame Generation.",
                     @"System\nvngx_dlss.dll",@"System\nvngx_dlssg.dll"),

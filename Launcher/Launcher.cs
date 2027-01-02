@@ -362,7 +362,7 @@ namespace Hamm {
             g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             Ink.Symbol(g,33,27,"logo");
             Ink.Label(g,Caption,103,13,540,45,31,Ink.White,true);
-            Ink.Label(g,"Unreal Tournament 2004   ·   Win64",104,54,438,23,14,Ink.Grey);
+            Ink.Label(g,"Unreal Tournament 2004   ·   Windows x64",104,54,438,23,14,Ink.Grey);
             Ink.Box(g,375,23,101,28,13,Color.FromArgb(25,57,58),Color.FromArgb(54,118,108));
             Ink.Label(g,"v"+Updates.VersionText,375,23,101,28,14,Ink.Mint,true,true);
             Ink.Label(g,"GAME FOLDER",32,88,120,23,13,Ink.Grey,true);

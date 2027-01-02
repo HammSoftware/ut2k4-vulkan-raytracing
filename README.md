@@ -8,13 +8,18 @@ Open **Settings → Vulkan** to adjust reflections, lighting, image quality and 
 
 ## Download 0.2.0
 
-All three packages require [OldUnreal UT2004 patch 3374 RC3](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3).
+All packages require [OldUnreal UT2004 patch 3374 RC3](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3).
 
 | Platform | Download | Install, update and remove |
 | --- | --- | --- |
-| Windows 11 x64 | [Windows ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Win64.zip) | [Installer](#install-and-start) · [Update or uninstall](#update-or-uninstall) |
+| Windows 11, x64 game | [Universal installer ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Windows-Universal-Installer.zip) | [Installer](#install-and-start) · [Update or uninstall](#update-or-uninstall) |
 | Linux x86_64 | [Linux ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Linux-x86_64.zip) | Manual · [English](Packaging/Unix/Linux/START-HERE.txt) · [Deutsch](Packaging/Unix/Linux/ANLEITUNG.txt) |
+| Linux ARM64, including Raspberry Pi 5 | [ARM64 ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Linux-ARM64.zip) | Manual · [English](Packaging/Unix/Linux-ARM64/START-HERE.txt) · [Deutsch](Packaging/Unix/Linux-ARM64/ANLEITUNG.txt) |
 | macOS 12+ on Intel or Apple Silicon | [Mac ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-macOS-Universal.zip) | Manual · [English](Packaging/Unix/macOS/START-HERE.txt) · [Deutsch](Packaging/Unix/macOS/ANLEITUNG.txt) |
+
+**Windows on Arm.** The same installer runs natively on x64 and [Windows 11 24H2 or later on Arm64](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests#supportedarchitectures). The [3374 RC3 Windows game](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3) and its renderer are x64. Gameplay on Windows on Arm is unverified and requires x64 emulation with a compatible Vulkan driver. The original [Win64 ZIP](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/Vulkan-for-UT2K4-v0.2.0-Win64.zip) remains available for the updater.
+
+**Raspberry Pi 5.** Choose the ARM64 ZIP for [64-bit Linux](https://github.com/OldUnreal/UT2004Patches/blob/main/ReleaseNotes.md). Use a current Mesa V3DV driver with Vulkan 1.3. Copy `VulkanDrv.so` to `SystemARM64/` and `VulkanMenu.u` to `System/`. The Linux ARM64 build was tested with software Vulkan. Testing on the Pi's [VideoCore VII](https://www.raspberrypi.com/products/raspberry-pi-5/) is pending.
 
 **Keep the original Mac app intact.** OldUnreal checks the publisher of plug-ins. The [Mac guide](Packaging/Unix/macOS/START-HERE.txt) explains how to sign a separate copy locally. That copy loses the publisher signature and hardened runtime.
 
@@ -31,7 +36,7 @@ Both Linux and macOS render at native resolution. Windows also supports optional
 | DLSS, FSR or XeSS upscaling and native anti-aliasing | By GPU | No | No |
 | Frame generation | By GPU | No | No |
 
-Windows and Linux require Vulkan 1.3 with dynamic rendering. Linux also needs glibc 2.34+ and libstdc++ with GLIBCXX_3.4.29. The Mac package requires Metal. [MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/Docs/MoltenVK_Runtime_UserGuide.md) lacks the Vulkan ray queries this driver uses, even on Macs with hardware ray tracing.
+Windows and Linux require Vulkan 1.3 with dynamic rendering. Both Linux builds also need glibc 2.34+ and libstdc++ with GLIBCXX_3.4.29. The Mac package requires Metal. [MoltenVK 1.4.2](https://github.com/KhronosGroup/MoltenVK/blob/v1.4.2/Docs/MoltenVK_Runtime_UserGuide.md) lacks the Vulkan ray queries this driver uses, even on Macs with hardware ray tracing.
 
 **HDR** requires a display and system that expose a 16-bit floating-point scRGB surface to Vulkan. Otherwise the driver uses SDR.
 
@@ -48,6 +53,7 @@ The Vulkan tab follows the GPU rendering the game. On Windows, install the match
 | Radeon RX 6000, 7000 and 9000 | Yes | FSR 3.1 | FSR Native AA | FSR FG 2× |
 | Intel Arc A and B series | Yes | XeSS | XeSS Native AA | FSR FG 2× |
 | GeForce GTX | Requires ray queries | No | No | No |
+| Raspberry Pi 5, VideoCore VII (Linux ARM64) | No | No | No | No |
 
 **Ray tracing** requires Vulkan ray queries, acceleration structures and buffer device addresses. It works independently of the upscaling runtime. For integrated graphics and other GPUs, check **Settings → Vulkan**. Available modes depend on the graphics driver, installed runtimes and selected resolution.
 
@@ -58,7 +64,7 @@ Select **Quality**, **Balanced** or **Performance** to upscale. Choose **DLAA** 
 
 **Experimental support** covers Radeon, Arc, Linux and macOS. On Windows, gameplay was tested on a GeForce RTX 4070 Ti. FSR and XeSS passed offscreen tests on that card. Game tests on Radeon and Arc hardware are pending.
 
-Driver loading, rendering and presentation tests passed on Linux with software Vulkan and on an Intel Mac with Iris Plus graphics. Apple Silicon has build verification only. Full gameplay tests are pending on both platforms.
+Driver loading, rendering and presentation tests passed on Linux x86_64 and ARM64 with software Vulkan and on an Intel Mac with Iris Plus graphics. Apple Silicon has build verification only. Full gameplay tests are pending on both platforms.
 
 ## Compare the effects
 
@@ -207,10 +213,10 @@ Teal tracks game frame time and gold tracks GPU time. The first grid line marks 
 
 For Linux and macOS, use the [manual setup guides](Packaging/Unix/README.md). The following requirements and installer steps apply to Windows.
 
-- **Windows 11, 64-bit** is the supported Windows version. Windows 10 x64 may also work with a suitable Vulkan driver, but is untested and unsupported.
+- **Windows 11 x64** is supported for gameplay. Windows 10 x64 may also work with a suitable Vulkan driver, but is untested and unsupported.
 - **Unreal Tournament 2004 with [OldUnreal’s 3374 RC3 community patch for Windows](https://github.com/OldUnreal/UT2004Patches/releases/tag/3374-rc3)**. The [Windows ZIP](https://github.com/OldUnreal/UT2004Patches/releases/download/3374-rc3/OldUnreal-UT2004Patch3374-Windows-d906d39a.zip) has `d906d39a` in its filename. The game inside reports Win64 revision `185bad7f` in `System\Build.ini` and `System\UT2004.log`. The installer checks `Core.dll` and `Engine.dll` against this exact build.
 - **Vulkan 1.3** with dynamic rendering and swapchain support. [NVIDIA's DLSS compatibility chart](https://www.nvidia.com/en-us/geforce/technologies/dlss/) and [AMD's FSR 3.1 hardware guide](https://gpuopen.com/learn/amd_fsr_3_1_release/) cover the optional runtimes.
-- **.NET Framework 4.8** and write access to the game folder for installation.
+- **.NET Framework 4.8** (4.8.1 on Arm64) and write access to the game folder for installation.
 
 ## Install and start
 
@@ -292,7 +298,7 @@ Keep the `System\.ut2004-option-*.dat` files. The installer uses them to track i
 
 | Driver | Main changes |
 | --- | --- |
-| [0.2.0](releases/v0.2.0.md) | Linux x86_64 and macOS Universal packages. CTF-Paydor Alpha 3 lighting and door support. |
+| [0.2.0](releases/v0.2.0.md) | Linux x86_64 and macOS Universal packages. CTF-Paydor Alpha 3 lighting and door support. Additional downloads for Linux ARM64 and the universal Windows installer. |
 | [0.1.4](releases/v0.1.4.md) | Radeon FSR 3.1, Intel XeSS and FSR frame generation on Windows. GPU-specific settings, bloom, auto exposure, light shafts, HDR and the frame time graph. |
 | [0.1.3](releases/v0.1.3.md) | Backup and reinstall for modified driver files. |
 | [0.1.2](releases/v0.1.2.md) | Built-in Windows installer and game build checks. |
@@ -307,7 +313,7 @@ The Vulkan menu uses `GUIController=VulkanMenu.MenuController` in `UT2004.ini`. 
 
 **Found a bug or have a suggestion?** Please send [ut2k4@hamm-software.com](mailto:ut2k4@hamm-software.com) a screenshot, the map name, your GPU and driver version, your Vulkan settings and the steps to reproduce it.
 
-Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Compare the ZIP's SHA-256 checksum with the published `SHA256SUMS.txt` before extracting the archive.
+Download the official package from [Hamm Software's GitHub releases](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases). Check the ZIP before extracting it. Use [SHA256SUMS-ARM64.txt](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/SHA256SUMS-ARM64.txt) for Linux ARM64 and the universal Windows installer. Use [SHA256SUMS.txt](https://github.com/HammSoftware/ut2k4-vulkan-raytracing/releases/download/v0.2.0/SHA256SUMS.txt) for the original packages.
 
 Provided as is, without warranty of completeness, compatibility or correct operation. Project code is available under the [Mozilla Public License 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.md) for the UrGLDrv adapter, GPU runtimes and other dependencies.
 

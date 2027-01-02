@@ -28,14 +28,14 @@ jobs:
             "refs/heads/release-assets/$TAG:refs/remotes/origin/staged"
           test "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA"
           test "v$(git show "$GITHUB_SHA:VERSION")" = "$TAG"
-      - name: Check all three tagged ZIPs and SHA-256 digests
+      - name: Check all tagged ZIPs and SHA-256 digests
         shell: bash
         run: |
           set -euo pipefail
           git show "$GITHUB_SHA:releases/$TAG.md" > notes.md
           test -s notes.md
           git show "$GITHUB_SHA:releases/$TAG.sha256" > SHA256SUMS.txt
-          for platform in Linux-x86_64 Win64 macOS-Universal; do
+          for platform in Linux-ARM64 Linux-x86_64 Win64 macOS-Universal; do
             file="Vulkan-for-UT2K4-$TAG-$platform.zip"
             git show "refs/remotes/origin/staged:$file" > "$file"
             unzip -tq "$file"

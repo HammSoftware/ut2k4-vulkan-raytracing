@@ -174,7 +174,6 @@ namespace {
 void require(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 #define VK_CHECK(call) do { VkResult result=(call); if(result!=VK_SUCCESS){log("%s: %d",#call,result); throw std::runtime_error(#call);} }while(0)
 constexpr auto rgba=VK_FORMAT_R8G8B8A8_UNORM;
-constexpr auto depthFormat=VK_FORMAT_D32_SFLOAT_S8_UINT;
 constexpr VkImageAspectFlags depthStencil=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
 constexpr auto motionFormat=VK_FORMAT_R16G16_SFLOAT;
 constexpr auto colorAspect=VK_IMAGE_ASPECT_COLOR_BIT;
@@ -249,8 +248,11 @@ struct Buffer {
 struct Renderer::Impl {
     Device d;
 #ifdef _WIN32
+    // The Windows reconstruction SDKs use this specific depth resource.
+    static constexpr auto depthFormat=VK_FORMAT_D32_SFLOAT_S8_UINT;
     HMODULE loader{};
 #else
+    VkFormat depthFormat{};
     void* loader{};
 #endif
     PFN_vkDestroyInstance destroyInstance{};

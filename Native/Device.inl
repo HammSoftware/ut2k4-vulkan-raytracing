@@ -34,6 +34,8 @@
         ++pendingSubmissions;
         if(!signal&&!intermediate)finishFrame();
     }
+    static constexpr VkImageUsageFlags depthUsage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|
+        VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     void prepare(decltype(handle) hwnd,bool early){
         StartupTimer startup;
         useSR=d.opt.resolution!=Quality::Off;
@@ -131,6 +133,28 @@
         for(auto gpu:adapters){
             VkPhysicalDeviceProperties props{};INST(GetPhysicalDeviceProperties)(gpu,&props);
             if(props.apiVersion<VK_API_VERSION_1_3)continue;
+#ifndef _WIN32
+            // Mesa V3DV on Raspberry Pi 5 exposes packed D24S8 only. Check
+            // the complete image usage, including sampling for lighting.
+            VkFormat depth=VK_FORMAT_UNDEFINED;
+            for(auto format:{VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D24_UNORM_S8_UINT}){
+#ifdef UTVK_PROBE_D24S8
+                // Exercise the fallback with the standalone Unix probe on Mesa.
+                if(format==VK_FORMAT_D32_SFLOAT_S8_UINT)continue;
+#endif
+                VkImageFormatProperties image{};
+                auto result=INST(GetPhysicalDeviceImageFormatProperties)(gpu,format,VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL,depthUsage,0,&image);
+                if(result==VK_SUCCESS&&(image.sampleCounts&VK_SAMPLE_COUNT_1_BIT)){
+                    depth=format;
+                    break;
+                }
+            }
+            if(depth==VK_FORMAT_UNDEFINED){
+                log("Skipping %s: no sampleable D32S8 or D24S8 depth attachment",props.deviceName);
+                continue;
+            }
+#endif
             uint32_t count=0;INST(GetPhysicalDeviceQueueFamilyProperties)(gpu,&count,nullptr);
             std::vector<VkQueueFamilyProperties> families(count);
             INST(GetPhysicalDeviceQueueFamilyProperties)(gpu,&count,families.data());
@@ -143,6 +167,9 @@
 #endif
                 if(window && (INST(GetPhysicalDeviceSurfaceSupportKHR)(gpu,f,window,&supported)!=VK_SUCCESS||!supported))continue;
                 best=rank;d.gpu=gpu;family=f;
+#ifndef _WIN32
+                depthFormat=depth;
+#endif
                 d.times.bits=families[f].timestampValidBits;
                 d.times.period=props.limits.timestampPeriod;
             }
@@ -150,6 +177,9 @@
         require(d.gpu!=VK_NULL_HANDLE,"No compatible Vulkan 1.3 adapter");
         VkPhysicalDeviceProperties props{};INST(GetPhysicalDeviceProperties)(d.gpu,&props);
         log("Vulkan adapter: %s",props.deviceName);
+#ifndef _WIN32
+        log("Depth/stencil: %s",depthFormat==VK_FORMAT_D24_UNORM_S8_UINT?"D24S8":"D32S8");
+#endif
         INST(GetPhysicalDeviceMemoryProperties)(d.gpu,&d.mem);
         float priority=1;
         VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -579,7 +609,7 @@
 #endif
         constexpr auto input=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         require(surface(d,color,size,rgba,input|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_STORAGE_BIT,colorAspect)
-            &&surface(d,z,size,depthFormat,input|VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,zAspect)
+            &&surface(d,z,size,depthFormat,depthUsage,zAspect)
             &&surface(d,motion,size,motionFormat,input|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|
                       (d.motionStorage&&useSR?VK_IMAGE_USAGE_STORAGE_BIT:0),colorAspect),"Render targets");
         setupPipeline();

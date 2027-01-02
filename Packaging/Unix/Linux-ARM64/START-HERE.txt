@@ -1,0 +1,52 @@
+Vulkan for UT2K4 | Linux ARM64 | Hamm Software
+
+For 64-bit ARM Linux and OldUnreal UT2004 3374 RC3. On Raspberry Pi 5,
+use up-to-date 64-bit Raspberry Pi OS with Mesa V3DV. This experimental
+build needs Vulkan 1.3 with dynamic rendering, glibc 2.34 or later and
+libstdc++ with GLIBCXX_3.4.29. The Pi renders at native resolution.
+Start at 1280 x 720 with bloom off. Hardware ray tracing is unavailable.
+
+CHECK FIRST
+
+Run uname -m in a terminal. You need aarch64. Check vulkaninfo --summary
+for a V3D device with apiVersion 1.3 or higher. If you see only llvmpipe,
+the CPU is rendering. Check your Mesa installation before switching.
+Use the x86_64 package for an Intel or AMD Linux PC.
+
+INSTALL
+
+1. Start the regular ARM64 game once, then quit. Extract this ZIP.
+   Open the game folder containing both SystemARM64 and System.
+2. Back up existing files of the same names. Copy these two files
+   to DIFFERENT folders. Keep the capitalization exactly as shown.
+
+   Driver/VulkanDrv.so  -> SystemARM64/VulkanDrv.so (beside Engine.so)
+   Driver/VulkanMenu.u  -> System/VulkanMenu.u      (beside Engine.u)
+
+3. In the file manager, press Ctrl+L and open ~/.ut2004/System/
+   Back up UT2004.ini. If you start with -nohomedir, use the active
+   UT2004.ini in the game folder instead. Its path is in UT2004.log.
+4. Open UT2004.ini in a text editor. In [Engine.Engine], replace
+   the two active settings below. Leave [Editor.EditorEngine] alone.
+
+RenderDevice=VulkanDrv.VulkanRenderDevice
+GUIController=VulkanMenu.MenuController
+
+5. Save, launch the ARM64 game normally and open Settings > Vulkan.
+   Type VULKANVERSION in the game console to check the driver version.
+
+UPDATE
+
+Quit the game. Keep your original backups. Replace both files as in
+step 2. Keep your settings.
+
+REMOVE OR RECOVER IF THE GAME WILL NOT START
+
+Quit the game. Restore the two original INI settings first. Remove only
+SystemARM64/VulkanDrv.so and System/VulkanMenu.u or restore the files
+you backed up. Keep the shared menu if another installation uses it.
+Start the game normally. Driver logs and optional settings remain in
+~/.ut2004/System/ (VKDriver.log, VulkanBackend.log, VulkanDrv.ini,
+VulkanLook.ini).
+
+Help at https://github.com/HammSoftware/ut2k4-vulkan-raytracing

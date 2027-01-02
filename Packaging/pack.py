@@ -100,6 +100,7 @@ Native/WorldPipeline.inl Native/PipelineWarmup.inl Native/world.frag Native/worl
 Native/Profile.h Native/Unix/Bridge.cpp Native/Unix/BridgeMaterial.cpp Native/Unix/Window.h Native/Unix/Probe.cpp Native/Unix/Load.cpp
 Packaging/Unix/build.sh Packaging/Unix/pack.py Packaging/Unix/README.md
 Packaging/Unix/Linux/START-HERE.txt Packaging/Unix/Linux/ANLEITUNG.txt
+Packaging/Unix/Linux-ARM64/START-HERE.txt Packaging/Unix/Linux-ARM64/ANLEITUNG.txt
 Packaging/Unix/macOS/START-HERE.txt Packaging/Unix/macOS/ANLEITUNG.txt
 Native/Bridge/RenderInterface.inl Native/Bridge/Backend.cpp Native/Bridge/Decode.inl Native/Bridge/Geometry.inl Native/Bridge/Projector.inl Native/Bridge/FixtureLights.inl
 Native/Bridge/LevelBsp.inl Native/Bridge/LevelMeshes.inl Native/Bridge/LevelTerrain.inl
@@ -245,8 +246,28 @@ def verify_metadata():
     if b'LocalInstall\0' not in launcher or b'GameBuild\0' not in launcher or any(
             name.encode('utf-16le') in launcher.lower() for name in ('install.ps1', 'powershell.exe', 'pwsh.exe')):
         raise ValueError('Rebuild the installer with the built-in installation and game checks.')
+    # AnyCPU applies only to the installer. The in-process renderer must match
+    # the x64 game, including when Windows emulates it on an Arm64 machine.
+    architectures = (b'<supportedArchitectures xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">'
+                     b'amd64 arm64</supportedArchitectures>')
+    if b'processorArchitecture="*"' not in launcher or architectures not in launcher:
+        raise ValueError('The installer manifest must support native x64 and Arm64.')
+    driver = (ROOT / FILES['Driver/VulkanDrv.dll']).read_bytes()
+    pe = int.from_bytes(driver[60:64], 'little')
+    if (driver[:2] != b'MZ' or pe < 64 or driver[pe:pe+6] != b'PE\0\0\x64\x86'
+            or driver[pe+24:pe+26] != b'\x0b\x02' or not driver[pe+23] & 0x20):
+        raise ValueError('VulkanDrv.dll must be an x64 Windows DLL.')
     script = r"""
 $ErrorActionPreference = 'Stop'
+$exe = (Resolve-Path -LiteralPath 'Launcher\out\Vulkan for UT2K4.exe').ProviderPath
+$module = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($exe)).ManifestModule
+$kind = [Reflection.PortableExecutableKinds]0
+$machine = [Reflection.ImageFileMachine]::I386
+$module.GetPEKind([ref]$kind, [ref]$machine)
+# AnyCPU is PE32 with pure IL and neither 32BITREQUIRED nor 32BITPREFERRED.
+if ($kind -ne [Reflection.PortableExecutableKinds]::ILOnly -or $machine -ne [Reflection.ImageFileMachine]::I386) {
+    throw 'Build the installer as AnyCPU without Prefer 32-bit.'
+}
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 foreach ($file in 'Launcher\out\Vulkan for UT2K4.exe','build\Native\VulkanDrv.dll') {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $file).ProviderPath)

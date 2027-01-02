@@ -26,14 +26,23 @@ static int test(SDL_Window* window){
     constexpr uint32_t white=0xffffffff,red=0xff0000ff,green=0xff00ff00;
     r.atlas({1,1},&white);
     Transform identity{{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}};
-    Draw d{identity,identity,0,6};
-    d.texture=4;
-    Vertex v[6]{};
+    // The textured quad writes both depth and stencil. A white quad
+    // behind it must fail depth, and a nearer one must fail stencil.
+    Draw draws[]={{identity,identity,0,6},{identity,identity,6,6},{identity,identity,12,6}};
+    draws[0].texture=4;
+    draws[0].passOp=2; // Replace
+    draws[0].stencilRef=1;
+    draws[2].compare=2; // Equal to the initial stencil value of zero
+    Vertex v[18]{};
     unsigned n=0;
     for(int i:{0,1,2,2,1,3}){
         float x=i&1?1.f:-1.f;
         float y=i&2?1.f:-1.f;
-        v[n++]={x,y,.5f,(x+1)*.5f,(y+1)*.5f,white};
+        v[n]={x,y,.5f,(x+1)*.5f,(y+1)*.5f,white};
+        v[n+6]=v[n+12]=v[n];
+        v[n+6].z=.75f;
+        v[n+12].z=.25f;
+        ++n;
     }
     std::vector<uint32_t> pixels(640*360);
     for(unsigned frame=0;frame<6;++frame){
@@ -42,7 +51,7 @@ static int test(SDL_Window* window){
         }
         auto color=frame%2?red:green;
         r.texture(4,{8,8},std::vector<uint32_t>(64+16+4+1,color),false,false);
-        r.frame(v,6,&d,1);
+        r.frame(v,18,draws,3);
         r.readback(pixels.data(),uint32_t(pixels.size()));
         auto pixel=pixels[640*180+320];
         std::printf("frame %u pixel %08x expected %08x\n",frame,pixel,color);

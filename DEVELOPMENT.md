@@ -6,7 +6,7 @@ Follow the [Win64 build and packaging guide](Packaging/README.md) to build the i
 
 Follow the [native build and test guide](Packaging/Unix/README.md). The shared UE2 stream and material interface feeds the same Vulkan renderer through separate Win64 and Itanium ABI bridges. Linux uses SDL3 Vulkan surfaces. The macOS patch ships SDL3 with Metal support, so the Mac driver creates a Metal view on the game thread and attaches MoltenVK to the view. Driver profiles and logs on these systems use the per-user UT2004 System directory.
 
-The Linux x86_64 and Intel Mac test builds registered the render device against the 3374 RC3 engine libraries. The standalone probes passed offscreen and presentation pixel checks, four startup stages and a resize on Linux Mesa llvmpipe with Vulkan validation and on Intel Iris Plus with MoltenVK 1.4.2. The Apple Silicon slice was compiled and linked. These results cover the native interfaces and graphics tests. Full game sessions on Linux and macOS remain unverified.
+Linux x86_64, Linux ARM64 and Intel Mac builds registered with the 3374 RC3 engine libraries. Standalone probes passed offscreen and presentation pixel checks and a resize on Linux Mesa llvmpipe with Vulkan validation and on Intel Iris Plus with MoltenVK 1.4.2. Linux tests also checked both D32S8 and D24S8 depth and stencil rejection. The Apple Silicon slice was compiled and linked. These results cover the native interfaces and graphics tests. Full game sessions on Linux and macOS remain unverified.
 
 ## AMD and Intel offscreen checks
 

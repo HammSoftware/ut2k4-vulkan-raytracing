@@ -2,6 +2,8 @@
 
 Use Windows PowerShell 5.1 from the repository root. Install Python 3.9+, Git, .NET Framework 4.8, Visual Studio with x64 C++20 tools and the Windows SDK. The dependency scripts use `curl.exe` and `tar.exe`.
 
+The installer is an AnyCPU application. Its manifest opts in to native Arm64 execution on Windows 11 24H2 and later. The renderer and GPU runtimes must remain x64 to match the Windows game. Run `python.exe -B Launcher/test_startup.py` on each Windows architecture to check the running installer process and interface on an isolated desktop.
+
 ## Build a release
 
 1. Set [VERSION](../VERSION) to a stable `x.y.z` number, for example `0.1.0`. Each component must be between 0 and 65534 with no leading zeros. The installer, DLL, in-game device name and archive name all use this file.

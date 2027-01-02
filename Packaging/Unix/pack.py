@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import importlib.util
+import struct
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
@@ -15,9 +16,38 @@ root = release.ROOT
 mvk_hash = 'aef00b13bcc808adf15b85bef9ae67393d92be7ed5dfe41cad16fa809e4a4c5f'
 
 
+targets = ('Linux-x86_64', 'Linux-ARM64', 'macOS-Universal')
+
+
+def verify_elf(plugin, arm):
+    # ELF64 little-endian ET_DYN. Keep the two Linux plugins out of each
+    # other's packages, even if the input folders were accidentally swapped.
+    machine = 183 if arm else 62
+    if (len(plugin) < 64 or plugin[:7] != bytes.fromhex('7f454c46020101') or
+            struct.unpack_from('<HH', plugin, 16) != (3, machine)):
+        raise ValueError('Expected a shared Linux binary for ' + ('AArch64' if arm else 'x86_64'))
+    offset, = struct.unpack_from('<Q', plugin, 32)
+    size, count = struct.unpack_from('<HH', plugin, 54)
+    if size != 56 or not count or offset + size * count > len(plugin):
+        raise ValueError('Invalid ELF program headers')
+    loads = 0
+    for pos in range(offset, offset + size * count, size):
+        kind, _, filepos, vaddr, _, filesz, memsz, align = struct.unpack_from('<II6Q', plugin, pos)
+        if kind != 1:  # PT_LOAD
+            continue
+        loads += 1
+        if filepos + filesz > len(plugin) or memsz < filesz:
+            raise ValueError('Invalid ELF load segment')
+        if arm and (align < 65536 or (vaddr - filepos) % 65536):
+            raise ValueError('Rebuild for ARM64 with -Wl,-z,max-page-size=65536')
+    if not loads:
+        raise ValueError('No loadable ELF segments')
+
+
 def build(platform, binaries, out, sources):
     mac = platform == 'macOS-Universal'
-    os_name = 'macOS' if mac else 'Linux'
+    arm = platform == 'Linux-ARM64'
+    os_name = 'macOS' if mac else 'Linux-ARM64' if arm else 'Linux'
     prefix = f'UT2K4-Vulkan-{os_name}-{version}/'
     name = f'Vulkan-for-UT2K4-v{version}-{platform}.zip'
     entries = {
@@ -45,8 +75,7 @@ def build(platform, binaries, out, sources):
             raise ValueError('Expected MoltenVK LICENSE')
     else:
         plugin = (binaries/'VulkanDrv.so').read_bytes()
-        if plugin[:6] != b'\x7fELF\x02\x01' or plugin[16:20] != b'\x03\0\x3e\0':
-            raise ValueError('Expected a shared x86_64 Linux binary')
+        verify_elf(plugin, arm)
         entries['Driver/VulkanDrv.so'] = plugin
     if b'autoclassUVulkanRenderDevice' not in plugin or version.encode('utf-32le') not in plugin:
         raise ValueError('Missing render device export or version')
@@ -72,8 +101,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binaries', type=Path)
     parser.add_argument('--out', type=Path, default=root/'Dist')
+    parser.add_argument('--target', choices=targets,
+                        help='Package one native build from the given directory.')
     args = parser.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
     sources = release.bridge_files()
-    for target in ['Linux-x86_64', 'macOS-Universal']:
-        build(target, args.binaries, args.out, sources)
+    for target in ([args.target] if args.target else targets):
+        path = args.binaries
+        if not args.target and target == 'Linux-ARM64':
+            path = path / target
+        build(target, path, args.out, sources)

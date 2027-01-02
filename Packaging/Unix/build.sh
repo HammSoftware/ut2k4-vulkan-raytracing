@@ -24,11 +24,20 @@ flags=(-std=c++20 -O2 -fPIC -pthread "-DUTVK_VERSION_WIDE=L\"$version\"" -Iexter
 cxx=${CXX:-c++}
 case $(uname -s) in
   Linux)
-    [[ $(uname -m) == x86_64 ]]
-    sys="${UT2004_ROOT:?Set UT2004_ROOT to the OldUnreal 3374 game folder}/System"
+    case $(uname -m) in
+      aarch64|arm64) system_dir=SystemARM64 ;;
+      x86_64) system_dir=System ;;
+      *) echo "Linux requires a 64-bit ARM or x86 host." >&2; exit 2 ;;
+    esac
+    sys="${UT2004_ROOT:?Set UT2004_ROOT to the OldUnreal 3374 game folder}/$system_dir"
     sdl="$sys/libSDL3.so.0"
     engine=("$sys/Engine.so" "$sys/Core.so" "$sys/SDLDrv.so")
+    # Pi OS can use a 16 KiB page kernel. Keep the module loadable there
+    # and on other AArch64 kernels, regardless of the build host page size.
     so=(-shared -Wl,-z,defs,-z,relro,-z,now,-soname,VulkanDrv.so)
+    if [[ $system_dir == SystemARM64 ]]; then
+        so+=(-Wl,-z,max-page-size=65536)
+    fi
     suffix=so
     libs=(-ldl '-Wl,-rpath,$ORIGIN')
     ;;
@@ -55,4 +64,9 @@ done
 "$cxx" "${flags[@]}" "${so[@]}" "${objects[@]}" "${engine[@]}" "$sdl" "${libs[@]}" -o "$out/VulkanDrv.$suffix"
 "$cxx" "${flags[@]}" Native/Unix/Probe.cpp "$out/Renderer.o" "$sdl" "${libs[@]}" -o "$out/probe"
 "$cxx" "${flags[@]}" Native/Unix/Load.cpp "${libs[@]}" -o "$out/load"
+if [[ ${UTVK_TEST_D24S8:-0} == 1 && $suffix == so ]]; then
+    # The extra probe exercises the Pi depth path without changing the shipped driver.
+    "$cxx" "${flags[@]}" -DUTVK_PROBE_D24S8 Native/Unix/Probe.cpp Native/Renderer.cpp \
+        "$sdl" "${libs[@]}" -o "$out/probe-d24"
+fi
 echo "Built $out/VulkanDrv.$suffix"

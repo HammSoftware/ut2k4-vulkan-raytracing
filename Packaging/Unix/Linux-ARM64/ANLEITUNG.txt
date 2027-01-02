@@ -1,0 +1,56 @@
+Vulkan for UT2K4 | Linux ARM64 | Hamm Software
+
+Für 64-Bit-ARM-Linux und OldUnreal UT2004 3374 RC3. Verwende auf dem
+Raspberry Pi 5 ein aktuelles Raspberry Pi OS in der 64-Bit-Version mit
+Mesa V3DV. Der experimentelle Treiber benötigt Vulkan 1.3 mit Dynamic
+Rendering, glibc ab 2.34 und libstdc++ mit GLIBCXX_3.4.29. Der Pi
+rendert in der eingestellten Auflösung. Probiere zunächst 1280 x 720
+ohne Bloom. Hardware-Raytracing ist auf dem Pi nicht verfügbar.
+
+VORHER PRÜFEN
+
+Gib im Terminal uname -m ein. Die Ausgabe muss aarch64 sein. Suche
+bei vulkaninfo --summary nach einem V3D-Gerät mit apiVersion 1.3 oder
+höher. Siehst du nur llvmpipe, rendert die CPU. Prüfe dann zuerst die
+Mesa-Installation. Für Linux-PCs mit Intel- oder AMD-Prozessor brauchst
+du das x86_64-Paket.
+
+INSTALLIEREN
+
+1. Starte die ARM64-Version des Spiels einmal und beende sie. Entpacke
+   das ZIP. Öffne den Spielordner mit den Ordnern SystemARM64 und System.
+2. Sichere vorhandene gleichnamige Dateien. Kopiere die beiden Dateien
+   in UNTERSCHIEDLICHE Ordner. Beachte die Groß- und Kleinschreibung.
+
+   Driver/VulkanDrv.so  -> SystemARM64/VulkanDrv.so (neben Engine.so)
+   Driver/VulkanMenu.u  -> System/VulkanMenu.u      (neben Engine.u)
+
+3. Drücke im Dateimanager Strg+L und öffne ~/.ut2004/System/
+   Sichere UT2004.ini. Wenn du mit -nohomedir startest, verwende die
+   aktive UT2004.ini im Spielordner. Der Pfad steht in UT2004.log.
+4. Öffne UT2004.ini im Texteditor. Ersetze in [Engine.Engine] die zwei
+   aktiven Einstellungen durch die folgenden Zeilen. Lasse den Abschnitt
+   [Editor.EditorEngine] unverändert.
+
+RenderDevice=VulkanDrv.VulkanRenderDevice
+GUIController=VulkanMenu.MenuController
+
+5. Speichere die Datei und starte die ARM64-Version wie gewohnt.
+   Öffne Einstellungen > Vulkan. Mit VULKANVERSION in der Spielkonsole
+   siehst du die geladene Treiberversion.
+
+AKTUALISIEREN
+
+Beende das Spiel. Behalte deine ursprünglichen Sicherungen. Ersetze
+beide Dateien wie in Schritt 2. Deine Einstellungen bleiben erhalten.
+
+DEINSTALLIEREN ODER STARTPROBLEME BEHEBEN
+
+Beende das Spiel und stelle zuerst die beiden alten INI-Einträge wieder
+her. Entferne nur SystemARM64/VulkanDrv.so und System/VulkanMenu.u
+oder spiele deine Sicherungen zurück. Behalte das gemeinsame Menü, falls
+es noch eine andere Installation nutzt. Starte das Spiel wie gewohnt.
+Protokolle und optionale Einstellungen bleiben unter ~/.ut2004/System/
+(VKDriver.log, VulkanBackend.log, VulkanDrv.ini und VulkanLook.ini).
+
+Hilfe gibt es auf https://github.com/HammSoftware/ut2k4-vulkan-raytracing

@@ -14,7 +14,7 @@ namespace Hamm {
         }
 
         internal static readonly GameBuild Supported=new GameBuild(
-            "UT2004 3374 RC3  ·  Win64  ·  185bad7f  ·  Compatible",
+            "UT2004 3374 RC3  ·  Windows x64  ·  185bad7f  ·  Compatible",
             "Core.dll and Engine.dll match. No game patch is needed.",true);
     }
 
